@@ -1,0 +1,59 @@
+/*
+  The orders of a bakery in Montréal, asked in many ways: `binx run montreal.bx`.
+*/
+
+import jmespath
+import jsonvalue
+
+let ORDERS = '{
+  "shop": {"name": "Boulangerie du Plateau", "address": {"city": "Montréal", "street": "avenue du Mont-Royal"}},
+  "orders": [
+    {"id": 1041, "city": "Montréal", "paid": true, "total": 19.90, "lines": [{"item": "bagel", "qty": 12}, {"item": "latte", "qty": 1}]},
+    {"id": 1042, "city": "Laval", "paid": false, "total": 5.25, "lines": [{"item": "croissant", "qty": 2}]},
+    {"id": 1043, "city": "Laval", "paid": true, "total": 36.50, "lines": [{"item": "bagel", "qty": 24}]},
+    {"id": 1044, "city": "Longueuil", "paid": true, "total": 0.10, "lines": []}
+  ]
+}'
+
+fn main() -> ! {
+  let document = jsonvalue.parse(ORDERS)
+
+  print("Questions")
+  for question in [
+    "shop.address.city",
+    "orders[?city == 'Laval'].total | sum(@)",
+    "orders[?paid && total > `10`].id",
+    "sort_by(orders, &total)[-2:].\{id: id, total: total}",
+    "orders[].lines[].item",
+    "max_by(orders, &total).city",
+    "orders[*].total | [0] + [3]",
+    "group_by(orders, &city) | map(&\{city: [0], orders: length([1])}, items(@))",
+    "let $city = shop.address.city in orders[?city == $city].id",
+    "orders[?id == `1042`] | [0].paid ? 'paid' : 'to pay'"
+  ] {
+    print("  {question}\n    {jmespath.search(question, document)?.encode()}")
+  }
+
+  // Read once, used for each document
+  let cities = jmespath.compile("orders[?paid].city | sort(@) | join(', ', @)")
+  print("\nPaid in {cities.search(document)?.as_string() ?? ""}")
+
+  // A function of the program: the price with the taxes of Québec
+  let with_taxes = jmespath.function("with_taxes", taxed).takes("number")
+  let prices = jmespath.compile_with("orders[*].with_taxes(total)", jmespath.Settings(functions: [with_taxes]))
+  print("With taxes {prices.search(document)?.encode()}")
+
+  // Mistakes, with their place
+  print("\nMistakes")
+  for question in ["orders[?city = 'Laval']", "orders[*].totall | summ(@)", "orders[*].abs(city)"] {
+    let _ = jmespath.search(question, document) catch e {
+      print(jmespath.point(question, e))
+      continue
+    }
+  }
+}
+
+// 5% and 9.975%, rounded to the cent.
+fn taxed(given: jmespath.Given) -> jsonvalue.Value! {
+  jsonvalue.decimal((given.decimal(0) * 1.14975).round(2))
+}

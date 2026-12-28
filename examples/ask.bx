@@ -1,0 +1,34 @@
+/*
+  Asks a JSON file a question, or what comes in: `curl ... | ask "items[*].name"`.
+
+    binx build ask.bx -o ask
+    ./ask "orders[?paid].id" orders.json
+
+  Programs that use this package don't need these permissions: the command does.
+*/
+
+import fs
+import io
+import jmespath
+import jsonvalue
+import os
+
+fn main() -> ! {
+  let args = os.args()
+  if args.len() == 0 {
+    print("ask EXPRESSION [FILE]")
+    os.exit(2)
+  }
+  let question = jmespath.compile(args[0]) catch e {
+    io.print_error(jmespath.point(args[0], e))
+    os.exit(2)
+    return
+  }
+  let text = args.len() > 1 ? fs.read(args[1])? : io.read_all()
+  let found = question.search(jsonvalue.parse(text)) catch e {
+    io.print_error(jmespath.point(args[0], e))
+    os.exit(1)
+    return
+  }
+  print(found.pretty())
+}

@@ -37,5 +37,5 @@ jobs:
       # It needs no permission: with an empty list, one more import would stop this.
       - run: binx check --permissions jmespath.bx | grep "Nothing reaches the network, files, the environment or other programs."
 
-      # The example still runs.
-      - run: cd examples && binx run montreal.bx
+      # The examples still run.
+      - run: cd examples && binx run montreal.bx && echo '{"city":"Laval"}' | binx run ask.bx city
