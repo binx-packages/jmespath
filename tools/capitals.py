@@ -94,10 +94,10 @@ with open("functions/capitals.bx", "w") as out, contextlib.redirect_stdout(out):
     print("fn several(c: Int) -> String {\n  match c {")
     for c in sorted(upper):
         if len(upper[c]) > 1:
-            print('    %d -> "%s"' % (c, "".join("\\u{%x}" % x for x in upper[c])))
+            print('    %d -> "%s"' % (c, "".join(map(chr, upper[c]))))
     print('''
     // The only capital that becomes two: the I with a dot of Turkish.
-    _ -> "i\\u{307}"
+    _ -> "i̇"
   }
 }''')
 assert [c for c in lower if len(lower[c]) > 1] == [0x130]

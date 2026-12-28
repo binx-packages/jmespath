@@ -170,7 +170,16 @@ fn failed(question: String) -> Error {
   let _ = jmespath.compile(question) catch e {
     return e
   }
-  Invalid("it can be read")
+  elsewhere("it can be read", {})
+}
+
+// An error that isn't one of this package.
+fn elsewhere(message: String, fields: Map[String, String]) -> Error {
+  broken(message, fields) catch e { e }
+}
+
+private fn broken(message: String, fields: Map[String, String]) -> Error! {
+  return Invalid(message, fields)
 }
 
 fn test_where_the_mistake_is() {
@@ -196,8 +205,8 @@ fn test_pointing_at_it() {
   assert_eq(jmespath.point(two, failed(two)), "\"été\" | b)\n         ^ expected an operator or the end here, found )")
 
   // An error from elsewhere has no place.
-  assert_eq(jmespath.point("a", Invalid("the disk is full")), "the disk is full")
-  assert_eq(jmespath.point("a", Invalid("far", {"offset": "9"})), "far")
+  assert_eq(jmespath.point("a", elsewhere("the disk is full", {})), "the disk is full")
+  assert_eq(jmespath.point("a", elsewhere("far", {"offset": "9"})), "far")
 }
 
 // The message says the kind and never the value: who asks may not be allowed to see it.
