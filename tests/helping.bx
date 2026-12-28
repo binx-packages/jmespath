@@ -1,0 +1,72 @@
+/*
+  helping: what several tests use.
+*/
+
+import jmespath
+import jsonvalue
+
+fn json(text: String) -> jsonvalue.Value {
+  jsonvalue.parse(text) catch jsonvalue.string("not JSON: " + text)
+}
+
+// The answer as JSON, or the reason and the message: "invalid-type column 1: ...".
+fn shown(result: jsonvalue.Value!) -> String {
+  match result {
+    ok(value) -> value.encode()
+    err(e) -> "{e.fields["reason"] ?? "no reason"} {e.message}"
+  }
+}
+
+fn asked(question: String, document: String, how: jmespath.Settings) -> jsonvalue.Value! {
+  jmespath.compile_with(question, how)?.search(json(document))
+}
+
+fn ask(question: String, document: String) -> String {
+  shown(asked(question, document, jmespath.Settings()))
+}
+
+fn ask_with(question: String, document: String, how: jmespath.Settings) -> String {
+  shown(asked(question, document, how))
+}
+
+// Only the reason, or "" when there's an answer.
+fn reason(question: String, document: String, how: jmespath.Settings) -> String {
+  match asked(question, document, how) {
+    ok(_) -> ""
+    err(e) -> e.fields["reason"] ?? "no reason"
+  }
+}
+
+// Equal, when numbers may differ in the last digits, as Floats do.
+fn close(a: jsonvalue.Value, b: jsonvalue.Value) -> Bool {
+  match a {
+    Number(_) -> match b {
+      Number(_) -> {
+        let x = a.as_float() ?? 0.0
+        let y = b.as_float() ?? 0.0
+        (x - y).abs() <= 1.0e-9 * x.abs().max(y.abs()).max(1.0)
+      }
+      _ -> false
+    }
+    Arr(xs) -> match b {
+      Arr(ys) -> {
+        for i in 0..xs.len() {
+          if i >= ys.len() or not close(xs[i], ys[i]) {
+            return false
+          }
+        }
+        xs.len() == ys.len()
+      }
+      _ -> false
+    }
+    Obj(f) -> {
+      for name in f.names {
+        if not b.has(name) or not close(a.get(name) ?? jsonvalue.Null, b.get(name) ?? jsonvalue.Null) {
+          return false
+        }
+      }
+      b.is_object() and f.len() == b.len()
+    }
+    _ -> a.equals(b)
+  }
+}

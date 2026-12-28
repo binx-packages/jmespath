@@ -5,14 +5,14 @@
 
 import jsonvalue
 import shared
-import expressions.node.{Comparison, Node, Slice, UNSAID}
+import expressions.node.{Calculation, Comparison, Node, Slice, UNSAID}
 import functions.builtin.{Builtin}
 import functions.calling.{accept, run}
 import functions.letters.{count, picked}
 import functions.lists.{Making}
 import functions.numbers.{calculated, negative, order}
 import functions.own.{given_of}
-import searching.columns.{column, holds}
+import searching.columns.{chosen, column}
 import searching.env.{Env}
 
 // Made once, and not for each comparison.
@@ -33,7 +33,6 @@ fn look(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
   }
 }
 
-@noinline
 private fn look_on(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
   match n {
     AllOf(items) -> first_that(env, items, v, false)
@@ -41,23 +40,13 @@ private fn look_on(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
     Then(first, second) -> then(env, first, second, v)
     Index(place) -> v.at(place) ?? jsonvalue.Null
     Not(of) -> truthy(look(env, of, v)) ? NO : YES
-    Items(_), Members(_, _) -> made(env, n, v)
     Pipe(steps) -> pipe(env, steps, v)
-    Root -> env.root
-    Variable(place) -> env.vars[place]
-    Call(at, name, given, works) -> call(env, at, name, given, works, v)
-    CallOwn(at, own, given, works) -> call_own(env, at, own, given, works, v)
-    Choose(when, yes, no) -> truthy(look(env, when, v)) ? look(env, yes, v) : look(env, no, v)
-    Let(values, inside) -> let_in(env, values, inside, v)
-    Negative(_), Positive(_), Calculate(_, _, _, _) -> number(env, n, v)
-    _ -> each_of(env, n, v)
-  }
-}
 
-// The projections.
-@noinline
-private fn each_of(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
-  match n {
+    // `[a, b]` and `{x: a}`
+    Items(items) -> stops(env, v) ? v : jsonvalue.Arr(all(env, items, v))
+    Members(names, items) -> stops(env, v) ? v : members(names, all(env, items, v))
+
+    // The projections
     Each(of, each, work) -> match look(env, of, v)? {
       Arr(items) -> project(env, items, each, work)
       _ -> jsonvalue.Null
@@ -75,11 +64,29 @@ private fn each_of(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
       _ -> jsonvalue.Null
     }
     EachBetween(of, part, each, work) -> between(env, look(env, of, v), part, each, work)
-    _ -> jsonvalue.Null
+
+    Call(at, name, given, works) -> call(env, at, name, given, works, v)
+    CallOwn(at, own, given, works) -> call_own(env, at, own, given, works, v)
+    Variable(place) -> env.vars[place]
+    Choose(when, yes, no) -> truthy(look(env, when, v)) ? look(env, yes, v) : look(env, no, v)
+    Let(values, inside) -> let_in(env, values, inside, v)
+
+    // Arithmetic: null when something isn't a number
+    Negative(of) -> negated(env, look(env, of, v))
+    Positive(of) -> number_or_null(look(env, of, v))
+    Calculate(at, how, left, right) -> calculate(env, at, how, look(env, left, v), look(env, right, v))
+
+    // `$`, the only one that is left: `look` has the others
+    _ -> env.root
   }
 }
 
-@noinline
+// Without anything to look at, `[a, b]` and `{x: a}` give nothing either. The community
+// decided otherwise.
+private fn stops(env: Env, v: jsonvalue.Value) -> Bool {
+  v.is_null() and not env.community
+}
+
 private fn then(env: Env, first: Node, second: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
   let found = look(env, first, v)
   if env.community and found.is_null() {
@@ -88,7 +95,6 @@ private fn then(env: Env, first: Node, second: Node, v: jsonvalue.Value) -> json
   look(env, second, found)
 }
 
-@noinline
 private fn pipe(env: Env, steps: List[Node], v: jsonvalue.Value) -> jsonvalue.Value! {
   var at = v
   for step in steps {
@@ -97,20 +103,6 @@ private fn pipe(env: Env, steps: List[Node], v: jsonvalue.Value) -> jsonvalue.Va
   at
 }
 
-// `[a, b]` and `{x: a}`
-@noinline
-private fn made(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
-  if v.is_null() and not env.community {
-    return v
-  }
-  match n {
-    Items(items) -> jsonvalue.Arr(all(env, items, v))
-    Members(names, items) -> members(names, all(env, items, v))
-    _ -> jsonvalue.Null
-  }
-}
-
-@noinline
 private fn let_in(env: Env, values: List[Node], inside: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
   var inner = env
   for value in values {
@@ -119,37 +111,42 @@ private fn let_in(env: Env, values: List[Node], inside: Node, v: jsonvalue.Value
   look(inner, inside, v)
 }
 
-// Arithmetic: null when something isn't a number.
-@noinline
-private fn number(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
-  match n {
-    Negative(of) -> match look(env, of, v)? {
-      Number(t) -> jsonvalue.Number(negative(t))
-      _ -> jsonvalue.Null
-    }
-    Positive(of) -> {
-      let found = look(env, of, v)
-      found.is_number() ? found : jsonvalue.Null
-    }
-    Calculate(at, how, left, right) -> {
-      let a = look(env, left, v).number_text()
-      let b = look(env, right, v).number_text()
-      match a {
-        some(x) -> match b {
-          some(y) -> match calculated(how, x, y) {
-            some(t) -> jsonvalue.Number(t)
-            none -> return env.fail(at, "not-a-number", "this divides by zero, or is larger than a number can be")
-          }
-          none -> jsonvalue.Null
-        }
-        none -> jsonvalue.Null
-      }
+// ================================================================ arithmetic
+
+private fn number_or_null(v: jsonvalue.Value) -> jsonvalue.Value {
+  v.is_number() ? v : jsonvalue.Null
+}
+
+private fn negated(env: Env, v: jsonvalue.Value) -> jsonvalue.Value! {
+  match v {
+    Number(t) -> {
+      env.spend_text(t.len())?
+      jsonvalue.Number(negative(t))
     }
     _ -> jsonvalue.Null
   }
 }
 
-private fn walk(v: jsonvalue.Value, names: List[String]) -> jsonvalue.Value {
+private fn calculate(env: Env, at: Int, how: Calculation, a: jsonvalue.Value, b: jsonvalue.Value) -> jsonvalue.Value! {
+  match a {
+    Number(x) -> match b {
+      Number(y) -> {
+        env.spend_numbers(x, y)?
+        match calculated(how, x, y) {
+          some(t) -> jsonvalue.Number(t)
+          none -> return env.fail(at, "not-a-number", "this divides by zero, or is larger than a number can be")
+        }
+      }
+      _ -> jsonvalue.Null
+    }
+    _ -> jsonvalue.Null
+  }
+}
+
+// ================================================================ looking
+
+// What is at the end of `a.b.c`.
+fn walk(v: jsonvalue.Value, names: List[String]) -> jsonvalue.Value {
   var at = v
   for i in 0..names.len() {
     match at {
@@ -212,6 +209,7 @@ fn compare(env: Env, how: Comparison, a: jsonvalue.Value, b: jsonvalue.Value) ->
     _ -> match a {
       Number(x) -> match b {
         Number(y) -> {
+          env.spend_numbers(x, y)?
           let turn = order(x, y)
           let yes = match how {
             Less -> turn < 0
@@ -235,33 +233,36 @@ private fn project(env: Env, items: List[jsonvalue.Value], each: Node, work: Int
   jsonvalue.Arr(without_null(column(env, each, items)))
 }
 
+// A projection leaves out what is null. Mostly nothing is.
 private fn without_null(values: List[jsonvalue.Value]) -> List[jsonvalue.Value] {
-  var out: List[jsonvalue.Value] = []
-  for value in values {
-    if not value.is_null() {
-      out.push(value)
+  let first = first_null(values)
+  if first < 0 {
+    return values
+  }
+  var out = values.slice(0, first)
+  for i in first..values.len() {
+    match values[i] {
+      Null -> {}
+      _ -> out.push(values[i])
     }
   }
   out
 }
 
-private fn filter(env: Env, items: List[jsonvalue.Value], keep: Node, each: Node, work: Int, calm: Bool) -> jsonvalue.Value! {
-  env.spend(items.len() * work)?
-  var kept: List[jsonvalue.Value] = []
-  if calm {
-    let fits = holds(env, keep, items)
-    for i in 0..items.len() {
-      if fits[i] {
-        kept.push(items[i])
-      }
-    }
-  } else {
-    for item in items {
-      if truthy(look(env, keep, item)) {
-        kept.push(item)
-      }
+// Where the first null is, or -1.
+fn first_null(values: List[jsonvalue.Value]) -> Int {
+  for i in 0..values.len() {
+    match values[i] {
+      Null -> return i
+      _ -> {}
     }
   }
+  -1
+}
+
+private fn filter(env: Env, items: List[jsonvalue.Value], keep: Node, each: Node, work: Int, calm: Bool) -> jsonvalue.Value! {
+  env.spend(items.len() * work)?
+  let kept = chosen(env, keep, items, calm)
   jsonvalue.Arr(without_null(column(env, each, kept)))
 }
 
@@ -272,7 +273,9 @@ private fn flatten(env: Env, items: List[jsonvalue.Value], each: Node, work: Int
     match item {
       Arr(inner) -> {
         env.spend(inner.len())?
-        flat.append(inner)
+        for one in inner {
+          flat.push(one)
+        }
       }
       _ -> flat.push(item)
     }
@@ -301,7 +304,7 @@ private fn between(env: Env, of: jsonvalue.Value, part: Slice, each: Node, work:
       if not env.slices {
         return jsonvalue.Null
       }
-      env.spend_text(s.len())?
+      env.spend_letters(s.len())?
       let n = count(s)
       look(env, each, jsonvalue.Str(picked(s, start_of(part, n), end_of(part, n), part.step)))
     }

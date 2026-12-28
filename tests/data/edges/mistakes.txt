@@ -1,0 +1,114 @@
+// Expressions that can't be read, and where.
+  =>  syntax column 1: the expression is empty
+     =>  syntax column 4: the expression is empty
+a.  =>  syntax column 3: expected a name, '*', '[' or '{' after the '.', the expression ends
+a..b  =>  syntax column 3: expected a name, '*', '[' or '{' after the '.', found .
+.a  =>  syntax column 1: expected a name or a value here, found .
+a[  =>  syntax column 3: expected a number, a slice or '*' here, the expression ends
+a[0  =>  syntax column 4: a slice is [start:stop:step], the expression ends
+a[0 1]  =>  syntax column 5: a slice is [start:stop:step], found 1
+a[b]  =>  syntax column 3: expected a number, a slice or '*' here, found b
+a[1:2:3:4]  =>  syntax column 8: a slice is [start:stop:step], found :
+a[::0]  =>  invalid-value column 5: the step of a slice can't be 0
+a[99999999999999999999]  =>  syntax column 3: this number is too large
+a[-]  =>  syntax column 3: expected a number, a slice or '*' here, found -
+[a  =>  syntax column 3: expected ',' or ']' here, the expression ends
+{a}  =>  syntax column 3: expected ':' here, found }
+{a:  =>  syntax column 4: the expression ends too early
+{a: b  =>  syntax column 6: expected ',' or '}' here, the expression ends
+{'a': b}  =>  syntax column 2: expected the name of a field here, found 'a'
+{a: b,}  =>  syntax column 7: expected the name of a field here, found }
+[a,]  =>  syntax column 4: expected a name or a value here, found ]
+(a  =>  syntax column 3: expected ')' here, the expression ends
+a)  =>  syntax column 2: expected an operator or the end here, found )
+a b  =>  syntax column 3: expected an operator or the end here, found b
+a = b  =>  syntax column 3: expected an operator or the end here, found =: `==` compares
+a ==   =>  syntax column 6: the expression ends too early
+a & b  =>  syntax column 3: expected an operator or the end here, found &
+&a  =>  syntax column 1: `&` only goes before an argument of a function, as in sort_by(@, &name)
+a[?  =>  syntax column 4: the expression ends too early
+a[?]  =>  syntax column 4: expected a name or a value here, found ]
+a[?b  =>  syntax column 5: expected ']' here, the expression ends
+'abc  =>  syntax column 1: the ' is never closed
+"abc  =>  syntax column 1: the " is never closed
+"\x"  =>  syntax column 1: this name isn't a JSON string: line 1, column 2: \x isn't a JSON escape: the escapes are \" \\ \/ \b \f \n \r \t \uXXXX
+"a\u12"  =>  syntax column 1: this name isn't a JSON string: line 1, column 3: \u needs four hex digits
+`abc  =>  syntax column 1: the ` is never closed
+`{`  =>  syntax column 1: what is in the backticks isn't JSON: line 1, column 2: the text ends inside the object opened at line 1, column 1. A text goes in single quotes, without backticks: '{'
+`'a'`  =>  syntax column 1: what is in the backticks isn't JSON: line 1, column 1: expected a value, found '''. A text goes in single quotes, without backticks: 'a'
+`01`  =>  syntax column 1: what is in the backticks isn't JSON: line 1, column 2: a number can't have a leading zero. A text goes in single quotes, without backticks: '01'
+`a`  =>  syntax column 1: what is in the backticks isn't JSON: line 1, column 1: expected a value, found 'a'. A text goes in single quotes, without backticks: 'a'
+#  =>  syntax column 1: # means nothing in JMESPath
+a |   =>  syntax column 5: the expression ends too early
+a ||   =>  syntax column 6: the expression ends too early
+a &&  =>  syntax column 5: the expression ends too early
+!  =>  syntax column 2: the expression ends too early
+-  =>  syntax column 2: the expression ends too early
+a +  =>  syntax column 4: the expression ends too early
+f(  =>  syntax column 3: the expression ends too early
+f()  =>  unknown-function column 1: there is no function `f`
+length()  =>  invalid-arity column 1: length(string|array|object) got 0 arguments
+length(a, b)  =>  invalid-arity column 1: length(string|array|object) got 2 arguments
+length(a b)  =>  syntax column 10: expected ',' or ')' here, found b
+length(&a)  =>  invalid-type column 1: length(string|array|object) takes a value as argument 1, without `&`
+sort_by(a, b)  =>  invalid-type column 1: sort_by(array, expression) takes an expression as argument 2: put a `&` before it
+sort_by(&a, &b)  =>  invalid-type column 1: sort_by(array, expression) takes a value as argument 1, without `&`
+lenght(a)  =>  unknown-function column 1: there is no function `lenght`: did you mean `length`?
+tolower(a)  =>  unknown-function column 1: there is no function `tolower`: did you mean `lower`?
+zzzzzz(a)  =>  unknown-function column 1: there is no function `zzzzzz`
+$  =>  null
+$a  =>  undefined-variable column 1: there is no $a here: `let $a = ... in` makes one
+let  =>  null
+let $a  =>  syntax column 7: expected '=' here, the expression ends
+let $a = `1`  =>  syntax column 13: expected ',' or `in` here, the expression ends
+let $a = `1` in  =>  syntax column 16: the expression ends too early
+let a = `1` in a  =>  syntax column 5: expected an operator or the end here, found a
+let $a = `1`, in $a  =>  syntax column 15: expected a variable here, found in
+a ? b  =>  syntax column 6: expected ':' here, the expression ends
+a ? b :  =>  syntax column 8: the expression ends too early
+a.`1`  =>  syntax column 3: expected a name, '*', '[' or '{' after the '.', found `1`
+a.'b'  =>  syntax column 3: expected a name, '*', '[' or '{' after the '.', found 'b'
+a.1  =>  syntax column 3: expected a name, '*', '[' or '{' after the '.', found 1
+é  =>  syntax column 1: é means nothing in JMESPath: a name with it goes in double quotes
+a.é  =>  syntax column 3: é means nothing in JMESPath: a name with it goes in double quotes
+"é"  =>  null
+1  =>  syntax column 1: a number goes in backticks: `1`
+-1  =>  syntax column 1: a number goes in backticks: `-1`
+a - 1  =>  syntax column 5: a number goes in backticks: `1`
+orders[?ville == 'Montréal'] | é  =>  syntax column 32: é means nothing in JMESPath: a name with it goes in double quotes
+a.*.  =>  syntax column 5: expected a name, '*', '[' or '{' after the '.', the expression ends
+*[  =>  syntax column 3: the expression ends too early
+@@  =>  syntax column 2: expected an operator or the end here, found @
+a[*  =>  syntax column 4: expected ']' here, the expression ends
+a[]b  =>  syntax column 4: expected an operator or the end here, found b
+map(a, b)  =>  invalid-type column 1: map(expression, array) takes an expression as argument 1: put a `&` before it
+pad_left('a')  =>  invalid-arity column 1: pad_left(string, number, string?) got 1 argument
+replace('a', 'b')  =>  invalid-arity column 1: replace(string, string, string, number?) got 2 arguments
+""  =>  null
+"a"(b)  =>  syntax column 1: the name of a function has no quotes
+a.length(@)  =>  invalid-type column 3: length(string|array|object) got null as argument 1
+in  =>  null
+in.let  =>  null
+let.a  =>  null
+`"a`  =>  syntax column 1: what is in the backticks isn't JSON: line 1, column 1: the string that starts here never ends: a '"' is missing
+``  =>  syntax column 1: what is in the backticks isn't JSON: line 1, column 1: there is no JSON value: the text is empty
+a<b<c  =>  null
+a == b == c  =>  false
+a<=  =>  syntax column 4: the expression ends too early
+a!b  =>  syntax column 2: expected an operator or the end here, found !
+%  =>  syntax column 1: expected a name or a value here, found %
+a % b  =>  null
+a //  =>  syntax column 5: the expression ends too early
+a ×   =>  syntax column 5: the expression ends too early
+`1` ÷  =>  syntax column 6: the expression ends too early
+$$  =>  syntax column 2: expected an operator or the end here, found $
+$1  =>  syntax column 2: expected an operator or the end here, found 1: a number goes in backticks
+{"a b": `1`}  =>  null
+{a: `1`, a: `2`}  =>  null
+&&a  =>  syntax column 1: expected a name or a value here, found &&
+||  =>  syntax column 1: expected a name or a value here, found ||
+a||b&&c  =>  null
+a \ b  =>  syntax column 3: \ means nothing in JMESPath
+a.let $x = b in $x  =>  syntax column 7: expected an operator or the end here, found $x
+a[*].let $x = b in $x  =>  syntax column 6: `let` can't follow a '.': `|` goes on with it
+a_function_with_a_long_name(a)  =>  unknown-function column 1: there is no function `a_function_with_a_long_name`

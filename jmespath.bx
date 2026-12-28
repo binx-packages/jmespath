@@ -22,7 +22,7 @@ import jsonvalue
 import expressions.building.{Built}
 import expressions.parser.{read}
 import searching.env.{Env}
-import searching.evaluate.{counter}
+import searching.evaluate.{counter, walk}
 
 export expressions.problem.{Reason}
 export expressions.settings.{Dialect, Settings}
@@ -42,6 +42,10 @@ type Expression {
   // What it finds in the document: null when there's nothing. A failure is `Invalid`,
   // with the place in the expression and a `reason` in `e.fields`.
   fn search(self, document: jsonvalue.Value) -> jsonvalue.Value! {
+    match self.built.node {
+      Path(names) -> return walk(document, names)
+      _ -> {}
+    }
     let env = Env(
       self.text,
       root: document,

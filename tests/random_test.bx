@@ -1,0 +1,229 @@
+/*
+  Random expressions. `binx test --seed N` runs the same ones again.
+*/
+
+import crypto
+import jmespath
+import jsonvalue
+import tests.helping.{json}
+
+/*
+  Writes an expression: each function adds its part to `text`.
+*/
+type Writer {
+  bytes: Bytes
+  text: String = ""
+  at: Int = 0
+
+  // From 0 to `n` - 1, in `now`.
+  now: Int = 0
+
+  var fn roll(self, n: Int) {
+    if self.at + 4 > self.bytes.len() {
+      self.bytes = crypto.random_bytes(1_024)
+      self.at = 0
+    }
+    self.now = self.bytes.uint32_le(self.at) % n
+    self.at += 4
+  }
+
+  var fn one_of(self, words: List[String]) {
+    self.roll(words.len())
+    self.text += words[self.now]
+  }
+
+  var fn field(self) {
+    self.one_of(["a", "b", "c", "d", "a.b", "b.c", "c.d.a"])
+  }
+
+  var fn literal(self) {
+    self.one_of(["`1`", "`2`", "`1.0`", "'x'", "'y'", "`null`", "`true`", "`[]`", "`[1,2]`", "`1e0`", "`12345678901234567890`", "''"])
+  }
+
+  var fn condition(self, deep: Int) {
+    self.roll(deep > 0 ? 9 : 4)
+    match self.now {
+      0 -> self.field()
+      4, 5 -> {
+        self.condition(deep - 1)
+        self.one_of([" && ", " || "])
+        self.condition(deep - 1)
+      }
+      6 -> {
+        self.text += "!("
+        self.condition(deep - 1)
+        self.text += ")"
+      }
+      7 -> {
+        self.expression(deep - 1)
+        self.one_of([" == ", " != ", " < "])
+        self.expression(deep - 1)
+      }
+      _ -> {
+        self.field()
+        self.one_of([" == ", " != ", " < ", " <= ", " > ", " >= "])
+        self.roll(3)
+        if self.now == 0 {
+          self.field()
+        } else {
+          self.literal()
+        }
+      }
+    }
+  }
+
+  var fn expression(self, deep: Int) {
+    self.roll(deep > 0 ? 17 : 4)
+    match self.now {
+      0, 1 -> self.field()
+      2 -> self.literal()
+      3 -> self.text += "@"
+      4 -> {
+        self.field()
+        self.one_of(["[*]", "[]", "[1:]", "[::-1]", "[0]", "[-1]", ".*", "[*].a", "[].b"])
+      }
+      5 -> {
+        self.field()
+        self.text += "[?"
+        self.condition(deep - 1)
+        self.text += "]"
+      }
+      6, 7 -> {
+        self.text += "\{x: "
+        self.expression(deep - 1)
+        self.one_of([", y: ", ", x: "])
+        self.expression(deep - 1)
+        self.text += "}"
+      }
+      8, 9 -> {
+        self.text += "["
+        self.expression(deep - 1)
+        self.text += ", "
+        self.expression(deep - 1)
+        self.text += "]"
+      }
+      10 -> {
+        self.text += "("
+        self.expression(deep - 1)
+        self.text += " | "
+        self.expression(deep - 1)
+        self.text += ")"
+      }
+      11 -> self.condition(deep)
+      12 -> {
+        self.text += "("
+        self.condition(deep - 1)
+        self.text += " ? "
+        self.expression(deep - 1)
+        self.text += " : "
+        self.expression(deep - 1)
+        self.text += ")"
+      }
+      13 -> {
+        self.text += "(let $v = "
+        self.expression(deep - 1)
+        self.text += " in ["
+        self.expression(deep - 1)
+        self.text += ", $v])"
+      }
+      14 -> {
+        self.text += "("
+        self.field()
+        self.one_of([" + ", " - ", " * ", " / ", " % ", " // "])
+        self.expression(deep - 1)
+        self.text += ")"
+      }
+      _ -> {
+        self.one_of(["type", "to_string", "to_array", "length", "not_null", "to_number"])
+        self.text += "("
+        self.expression(deep - 1)
+        self.text += ")"
+      }
+    }
+  }
+}
+
+let ITEMS = '[{"a": 1, "b": "x", "c": {"d": {"a": 2}}}, {"b": {"c": "y"}, "a": [1, 2, null]}, null, 7, "x", {"a": null, "d": true, "c": [{"a": 1, "b": [3]}, {"a": 2, "b": 4}]}, {"a": 1.0, "b": 2, "c": "x", "d": []}, [], {}, {"d": 12345678901234567890, "a": 12345678901234567891, "b": false}]'
+
+// What `[*].E` and `[?E]` should answer, asked item by item. None when one fails.
+private fn by_hand(e: jmespath.Expression, items: List[jsonvalue.Value], filter: Bool) -> jsonvalue.Value? {
+  var out: List[jsonvalue.Value] = []
+  for item in items {
+    let found = e.search(item) catch _ {
+      return none
+    }
+    if filter {
+      let yes = match found {
+        Null -> false
+        Bool(on) -> on
+        Number(_) -> true
+        Str(s) -> s != ""
+        _ -> found.len() > 0
+      }
+      if yes and not item.is_null() {
+        out.push(item)
+      }
+    } else if not found.is_null() {
+      out.push(found)
+    }
+  }
+  jsonvalue.Arr(out)
+}
+
+// A list is asked in columns, one part of the expression for all the items at once:
+// that's as if each item was asked by itself.
+fn test_columns_and_one_by_one() -> ! {
+  let list = json(ITEMS)
+  let items = list.as_array() ?? []
+  var fine = 0
+  for i in 0..6_000 {
+    var w = Writer(crypto.random_bytes(1_024))
+    let filter = i % 2 == 0
+    if filter {
+      w.condition(2)
+    } else {
+      w.text += i % 4 == 1 ? "\{k: " : "["
+      w.expression(3)
+      w.text += i % 4 == 1 ? "}" : "]"
+    }
+    for dialect in ["extended", "community"] {
+      let how = jmespath.Settings(dialect: dialect == "extended" ? jmespath.Extended : jmespath.Community)
+      let one = jmespath.compile_with(w.text, how)
+      let all = jmespath.compile_with(filter ? "[?{w.text}]" : "[*].{w.text}", how)
+      let expected = match by_hand(one, items, filter) {
+        some(v) -> v.encode()
+        none -> "an error"
+      }
+      let answer = match all.search(list) {
+        ok(v) -> v.encode()
+        err(_) -> "an error"
+      }
+      fine += answer == "an error" ? 0 : 1
+      assert_eq("{dialect} {w.text} {answer}", "{dialect} {w.text} {expected}")
+    }
+  }
+  assert(fine > 3_000, "{fine}")
+}
+
+// Whatever is written: an answer, or an error with a reason and a place.
+fn test_nonsense() {
+  let words = ["a", "b", "let ", "in ", "$", "$v", "@", "&", "&&", "|", "||", "!", "(", ")", "[", "]", "\{", "}", "[?", "[]", "*", ".", ",", ":", "?", "=", "==", "<", ">=", "+", "-", "/", "//", "%", "×", "é", "1", "-1", "`1`", "'x'", "\"b\"", "'", "`", "\"", "\\", " ", "\n", "length(", "sort_by(", "map(&", "99999999999999999999", "\u{0}", "\u{1f600}"]
+  let list = json(ITEMS)
+  var read = 0
+  for _ in 0..30_000 {
+    var w = Writer(crypto.random_bytes(1_024))
+    w.roll(12)
+    for _ in 0..w.now + 1 {
+      w.one_of(words)
+    }
+    match jmespath.search(w.text, list) {
+      ok(_) -> read++
+      err(e) -> {
+        let offset = (e.fields["offset"] ?? "").to_int() ?? -1
+        assert(offset >= 0 and offset <= w.text.len() and e.fields.has("reason"), "{w.text} {e.message}")
+        assert(jmespath.point(w.text, e).contains("^"), w.text)
+      }
+    }
+  }
+  assert(read > 300, "{read}")
+}

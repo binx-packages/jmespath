@@ -7,6 +7,17 @@ fn size_of(first: Int) -> Int {
   first < 128 ? 1 : first < 224 ? 2 : first < 240 ? 3 : 4
 }
 
+// The code point of the character that starts at byte `at`.
+fn code_at(s: String, at: Int) -> Int {
+  let first = s.byte(at)
+  let size = size_of(first)
+  var code = size == 1 ? first : first & (255 >> (size + 1))
+  for i in 1..size {
+    code = code * 64 + (s.byte(at + i) & 63)
+  }
+  code
+}
+
 fn count(s: String) -> Int {
   var n = 0
   for i in 0..s.len() {

@@ -85,7 +85,7 @@ enum Node {
 }
 
 type Slice {
-  from: Int = UNSAID
-  to: Int = UNSAID
-  step: Int = 1
+  from: Int
+  to: Int
+  step: Int
 }

@@ -1,0 +1,15 @@
+[
+  {
+    "comment": "A suite with mistakes, that the one who runs suites must notice",
+    "given": {"a": 1},
+    "cases": [
+      {"expression": "a", "result": 1},
+      {"expression": "a", "result": 2},
+      {"expression": "a", "error": "syntax"},
+      {"expression": "a.", "result": 1},
+      {"expression": "a.", "error": "invalid-type"},
+      {"expression": "abs('a')", "result": 1},
+      {"expression": "abs('a')", "error": "invalid-type"}
+    ]
+  }
+]

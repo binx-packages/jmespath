@@ -106,7 +106,7 @@ private fn check(r: Reader, at: Int, name: String, takes: List[Param], refs: Lis
     }
   }
   if refs.len() < least or refs.len() > most {
-    return problem(r.text, r.byte(at), "invalid-arity", "{written(name, takes)} got {refs.len()} arguments")
+    return problem(r.text, r.byte(at), "invalid-arity", "{written(name, takes)} got {refs.len()} argument{refs.len() == 1 ? "" : "s"}")
   }
   for i in 0..refs.len() {
     let kinds = takes[i < takes.len() ? i : takes.len() - 1].kinds

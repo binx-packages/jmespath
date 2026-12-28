@@ -3,6 +3,7 @@
 */
 
 import jmespath
+import tests.helping.{close, json}
 import tests.suites
 
 fn test_the_official_suite() -> ! {
@@ -15,4 +16,19 @@ fn test_the_official_suite_with_nothing_more_than_the_specification() -> ! {
   let ran = suites.run("tests/data/compliance", jmespath.Settings(dialect: "official"))
   assert_eq(ran.bad, [])
   assert_eq(ran.count, 908)
+}
+
+// The one who runs the suites, and the one who compares answers, notice what is wrong.
+fn test_that_mistakes_are_noticed() -> ! {
+  let ran = suites.run("tests/data/noticing", jmespath.Settings())
+  assert_eq(ran.count, 7)
+  assert_eq(ran.bad.len(), 5)
+
+  let values = ["1", "2", "1.5", '"1"', "[1]", "[2]", "[1,1]", "[]", '{"a":1}', '{"a":2}', '{"b":1}', '{"a":1,"b":1}', '{}', "null", "true", "false"]
+  for i in 0..values.len() {
+    for k in 0..values.len() {
+      assert_eq("{values[i]} {values[k]} {close(json(values[i]), json(values[k]))}", "{values[i]} {values[k]} {i == k}")
+    }
+  }
+  assert(close(json("[0.1]"), json("[0.10000000000000001]")))
 }

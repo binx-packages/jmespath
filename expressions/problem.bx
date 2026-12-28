@@ -44,11 +44,15 @@ fn place_of(text: String, offset: Int) -> Place {
   Place(line, column)
 }
 
-// An `Invalid` whose message starts with the place.
+// An `Invalid` whose message starts with the place, to be returned.
 fn problem(text: String, at: Int, reason: Reason, message: String) -> Error {
+  refused(text, at, reason, message) catch e { e }
+}
+
+private fn refused(text: String, at: Int, reason: Reason, message: String) -> Error! {
   let place = place_of(text, at)
   let spot = place.line == 1 ? "column {place.column}" : "line {place.line}, column {place.column}"
-  Invalid(
+  return Invalid(
     "{spot}: {message}",
     {
       "reason": reason.text(),

@@ -29,7 +29,8 @@ let MICRO = 6
 fn scaled(t: String, places: Int) -> Int {
   let n = t.len()
   let from = n > 0 and t.byte(0) == 45 ? 1 : 0
-  if n > 19 {
+  // 19 digits may be too many for an Int. With a point among them, they're 18.
+  if n - from > 18 and (n - from > 19 or not t.contains(".")) {
     return NOT_SCALED
   }
   var sum = 0
@@ -68,38 +69,36 @@ fn scaled(t: String, places: Int) -> Int {
     sum = sum * 10
     left--
   }
-  if sum > 999_999_999_999_999_999 {
-    return NOT_SCALED
-  }
   from == 1 ? -sum : sum
 }
 
-// How many places behind the point all of them need, or -1 when one is written another
-// way.
-fn places_of(texts: List[String]) -> Int {
-  var most = 0
-  for t in texts {
-    if t.len() > 19 or t.contains("e") or t.contains("E") {
-      return -1
-    }
-    match t.find(".") {
-      some(at) -> most = t.len() - at - 1 > most ? t.len() - at - 1 : most
-      none -> {}
-    }
+// How many digits are behind the point.
+fn places_of(t: String) -> Int {
+  match t.find(".") {
+    some(at) -> t.len() - at - 1
+    none -> 0
   }
-  most
 }
 
-// The number, when `+`, `-`, `*` and `/` of two like it can't be too long for a Decimal.
+// The number, when it has 19 digits at most. Two of those multiplied have 38, and that is
+// all a Decimal can hold: one more would stop the program.
 private fn exact(t: String) -> Decimal? {
-  if t.len() > 20 or t.contains("e") or t.contains("E") {
+  let digits = t.len() - (t.starts_with("-") ? 1 : 0) - (t.contains(".") ? 1 : 0)
+  if digits > 19 or t.contains("e") or t.contains("E") {
     return none
   }
   t.to_decimal()
 }
 
+let INFINITE = 1.0 / 0.0
+
+// The nearest Float. What is larger than any is infinite, so that nothing is calculated
+// with it.
 private fn float(t: String) -> Float {
-  t.to_float() ?? 0.0
+  match jsonvalue.Number(t).as_float() {
+    some(x) -> x
+    none -> INFINITE
+  }
 }
 
 // ================================================================ comparing
@@ -206,7 +205,7 @@ private fn with_decimals(how: Calculation, p: Decimal, q: Decimal) -> String? {
 private fn quotient(p: Decimal, q: Decimal) -> String? {
   let all = p / q
   let short = tidy(all)
-  if short.len() <= 20 and all * q == p {
+  if short.len() <= 19 and all * q == p {
     return short
   }
   float_text(all.to_float())
@@ -226,9 +225,31 @@ private fn with_floats(how: Calculation, x: Float, y: Float) -> String? {
     Minus -> float_text(x - y)
     Times -> float_text(x * y)
     Divided -> float_text(x / y)
-    Rest -> float_text(x - y * (x / y).trunc())
+    Rest -> float_text(rest(x, y))
     Whole -> float_text((x / y).floor())
   }
+}
+
+// What is left of `x` after taking away `y` as often as it goes, with the sign of `x`.
+// Taking away the largest `y` times 2, 4, 8 and so on that fits is exact, and never more
+// than 2,100 steps.
+private fn rest(x: Float, y: Float) -> Float {
+  let by = y.abs()
+  var left = x.abs()
+  if by == 0.0 or left == INFINITE or by == INFINITE {
+    return 0.0 / 0.0
+  }
+  var part = by
+  while part <= left / 2.0 {
+    part = part * 2.0
+  }
+  while part >= by {
+    if left >= part {
+      left -= part
+    }
+    part = part / 2.0
+  }
+  x < 0.0 ? -left : left
 }
 
 // `-t`
@@ -259,29 +280,24 @@ fn rounded(t: String, up: Bool) -> String {
 
 // ================================================================ sums
 
-// All of them together. None when it's too large, or when one isn't a number.
-fn sum(texts: List[String]) -> String? {
-  let places = places_of(texts)
-  var i = 0
-
-  // As whole numbers of the smallest unit, for as long as they fit.
-  var units = 0
-  while places >= 0 and i < texts.len() {
-    let n = scaled(texts[i], places)
-    if n == NOT_SCALED or units > 1_000_000_000_000_000_000 or units < -1_000_000_000_000_000_000 {
-      break
+// All of them together, from units with `places` behind the point. None when that is too
+// large for an Int.
+fn sum_of_units(units: List[Int], places: Int) -> String? {
+  var total = 0
+  for n in units {
+    if total > 4_000_000_000_000_000_000 or total < -4_000_000_000_000_000_000 {
+      return none
     }
-    units += n
-    i++
+    total += n
   }
-  if i == texts.len() and places == 0 {
-    return "{units}"
-  }
+  places == 0 ? "{total}" : tidy(total.to_decimal() / power_of_ten(places))
+}
 
-  var total = units.to_decimal()
-  if places > 0 {
-    total = total / power_of_ten(places)
-  }
+// The same from their texts, whatever they are. None when it's larger than a number can
+// be.
+fn sum(texts: List[String]) -> String? {
+  var total: Decimal = 0
+  var i = 0
   while i < texts.len() and total.abs() < 10_000_000_000_000_000_000 {
     match exact(texts[i]) {
       some(d) -> total = total + d
@@ -292,7 +308,6 @@ fn sum(texts: List[String]) -> String? {
   if i == texts.len() {
     return tidy(total)
   }
-
   var rough = total.to_float()
   while i < texts.len() {
     rough += float(texts[i])

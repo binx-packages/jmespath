@@ -1,0 +1,129 @@
+/*
+  `upper` and `lower` for every alphabet: "Montréal" becomes "MONTRÉAL". BinX's own only
+  change the letters from a to z.
+*/
+
+import functions.capitals.{CASED, IGNORED, TO_LOWER, TO_UPPER, several}
+import functions.letters.{before, code_at, size_of}
+
+let RUN = 10
+
+let BIG_SIGMA = 931
+
+fn upper(s: String) -> String {
+  is_ascii(s) ? s.upper() : changed(s, TO_UPPER)
+}
+
+fn lower(s: String) -> String {
+  is_ascii(s) ? s.lower() : changed(s, TO_LOWER)
+}
+
+fn is_ascii(s: String) -> Bool {
+  for i in 0..s.len() {
+    if s.byte(i) >= 128 {
+      return false
+    }
+  }
+  true
+}
+
+private fn changed(s: String, table: String) -> String {
+  let small = table == TO_LOWER
+  var out: List[String] = []
+
+  // What stays as it is goes over in one piece, from `done` on.
+  var done = 0
+  var i = 0
+  while i < s.len() {
+    let next = i + size_of(s.byte(i))
+    let c = code_at(s, i)
+    let run = run_of(table, c)
+    if run >= 0 {
+      out.push(s.slice(done, i))
+      done = next
+      if c == BIG_SIGMA and small and ends_word(s, i, next) {
+        out.push("ς")
+      } else {
+        let far = number(table, run + 7, 3) - 131_072
+        out.push(far == 0 ? several(c) : letter(c + far))
+      }
+    }
+    i = next
+  }
+  out.push(s.slice(done, s.len()))
+  out.join("")
+}
+
+// Where the run with a letter starts, or -1.
+private fn run_of(table: String, c: Int) -> Int {
+  // Before the first of all: spaces, digits, and in TO_UPPER the capitals.
+  if c < number(table, 0, 3) {
+    return -1
+  }
+  var low = 0
+  var high = table.len() / RUN - 1
+  while low <= high {
+    let middle = (low + high) / 2
+    let at = middle * RUN
+    if c < number(table, at, 3) {
+      high = middle - 1
+    } else if c > number(table, at + 3, 3) {
+      low = middle + 1
+    } else {
+      return (c - number(table, at, 3)) % number(table, at + 6, 1) == 0 ? at : -1
+    }
+  }
+  -1
+}
+
+private fn number(table: String, at: Int, size: Int) -> Int {
+  var n = 0
+  for i in at..at + size {
+    n = n * 64 + table.byte(i) - 48
+  }
+  n
+}
+
+private fn letter(c: Int) -> String {
+  let low = 128 | c & 63
+  let bytes = if c < 128 {
+    [c]
+  } else if c < 2_048 {
+    [192 | c >> 6, low]
+  } else if c < 65_536 {
+    [224 | c >> 12, 128 | c >> 6 & 63, low]
+  } else {
+    [240 | c >> 18, 128 | c >> 12 & 63, 128 | c >> 6 & 63, low]
+  }
+  (Bytes.from_list(bytes) ?? "".to_bytes()).to_string() ?? ""
+}
+
+/*
+  Greek writes its small sigma in another way at the end of a word: ΟΔΟΣ becomes οδος.
+  That is after a letter and before none.
+*/
+private fn ends_word(s: String, from: Int, to: Int) -> Bool {
+  var i = from
+  var after = false
+  while i > 0 and not after {
+    let start = before(s, i)
+    let c = code_at(s, start)
+    if run_of(IGNORED, c) < 0 {
+      if run_of(CASED, c) < 0 {
+        return false
+      }
+      after = true
+    }
+    i = start
+  }
+  i = to
+  while after and i < s.len() {
+    let next = i + size_of(s.byte(i))
+    let c = code_at(s, i)
+    if run_of(IGNORED, c) < 0 {
+      return run_of(CASED, c) < 0
+    }
+    i = next
+  }
+  after
+}

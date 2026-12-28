@@ -1,0 +1,23 @@
+/*
+  `upper` and `lower` of every letter there is, from Unicode (tools/capitals.py).
+*/
+
+import fs
+import jmespath
+import jsonvalue
+
+fn test_every_letter() -> ! {
+  let upper = jmespath.compile("upper(@)")
+  let lower = jmespath.compile("lower(@)")
+  let letters = fs.read("tests/data/capitals.txt.gz").split("\n")
+  for line in letters {
+    let it = line.split(" ")
+    let one = jsonvalue.string(it[0])
+    assert_eq("{it[0]} {upper.search(one)?.as_string() ?? ""} {lower.search(one)?.as_string() ?? ""}", line)
+
+    // Among others, too.
+    let word = jsonvalue.string("a {it[0]}!")
+    assert_eq(upper.search(word)?.as_string() ?? "", "A {it[1]}!")
+  }
+  assert(letters.len() > 2_800, "{letters.len()}")
+}

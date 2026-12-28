@@ -2,7 +2,7 @@
   The functions for texts.
 */
 
-import functions.letters.{before, byte_of, characters, count, size_of}
+import functions.letters.{before, byte_of, characters, code_at, count, size_of}
 
 // ================================================================ finding
 
@@ -88,7 +88,9 @@ fn around(s: String, old: String, most: Int) -> List[String] {
   if most == 0 {
     return [s]
   }
-  out.append(rest)
+  for one in rest {
+    out.push(one)
+  }
   if most < 0 or most > count(s) {
     out.push("")
   }
@@ -97,27 +99,48 @@ fn around(s: String, old: String, most: Int) -> List[String] {
 
 // ================================================================ trimming
 
-let SPACES = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+// Whether a character is white space for Unicode (its property White_Space).
+private fn is_space(c: Int) -> Bool {
+  if c < 128 {
+    return c == 32 or (c >= 9 and c <= 13)
+  }
+  match c {
+    133, 160, 5_760, 8_232, 8_233, 8_239, 8_287, 12_288 -> true
+    _ -> c >= 8_192 and c <= 8_202
+  }
+}
+
+/*
+  Which characters go: those of a text, or all white space when there's none.
+*/
+private type Cut {
+  set: Map[String, Bool]
+
+  fn has(self, one: String) -> Bool {
+    self.set.len() == 0 ? is_space(code_at(one, 0)) : self.set.has(one)
+  }
+}
 
 // Without the characters of `chars` at the start, at the end or both. "" is for all
 // the white space of Unicode.
 fn trimmed(s: String, chars: String, start: Bool, end: Bool) -> String {
   var set: Map[String, Bool] = {}
-  for one in characters(chars == "" ? SPACES : chars, -1) {
+  for one in characters(chars, -1) {
     set[one] = true
   }
+  let cut = Cut(set)
   var from = 0
   var to = s.len()
   while start and from < to {
     let next = from + size_of(s.byte(from))
-    if not set.has(s.slice(from, next)) {
+    if not cut.has(s.slice(from, next)) {
       break
     }
     from = next
   }
   while end and to > from {
     let one = before(s, to)
-    if not set.has(s.slice(one, to)) {
+    if not cut.has(s.slice(one, to)) {
       break
     }
     to = one

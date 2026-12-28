@@ -41,7 +41,7 @@ type Reader {
 
   fn expect(self, at: Int, mark: Mark) -> ! {
     if self.mark(at) != mark {
-      return self.wrong(at, "expected {mark} here, {self.found(at)}")
+      return self.wrong(at, "expected {mark} here, {self.found(at)}{hint(self, at)}")
     }
   }
 
@@ -245,7 +245,9 @@ private fn literal(value: jsonvalue.Value, next: Int, size: Int) -> Built {
 private fn json(r: Reader, at: Int) -> Built! {
   let text = r.tokens[at].text
   let value = jsonvalue.parse_with(text, jsonvalue.Options(max_depth: r.how.depth)) catch e {
-    let tip = jsonvalue.valid("\"{text.trim()}\"") ? ". A text goes in single quotes: '{text.trim()}'" : ""
+    let word = text.trim()
+    let quoted = word.starts_with("'") and word.ends_with("'") ? word : "'{word}'"
+    let tip = word != "" and jsonvalue.valid("\"{word}\"") ? ". A text goes in single quotes, without backticks: {quoted}" : ""
     return r.wrong(at, "what is in the backticks isn't JSON: {e.message}{tip}")
   }
   var out = literal(value, at + 1, text.len())

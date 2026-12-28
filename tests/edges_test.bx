@@ -1,0 +1,40 @@
+/*
+  Questions and answers, one a line, in tests/data/edges: `question  =>  answer`. An
+  error is its reason and its message. `//` starts a comment. A line with `document:` or `dialect:` counts for
+  those after it.
+*/
+
+import fs
+import jmespath
+import tests.helping.{ask_with}
+
+fn test_the_edges() -> ! {
+  var ran = 0
+  var wrong: List[String] = []
+  for name in fs.list("tests/data/edges") {
+    var document = "null"
+    var how = jmespath.Settings()
+    for line in fs.read("tests/data/edges/{name}").split("\n") {
+      if line == "" or line.starts_with("// ") {
+        continue
+      }
+      if line.starts_with("document: ") {
+        document = line.slice(10, line.len())
+        continue
+      }
+      if line.starts_with("dialect: ") {
+        let dialect: jmespath.Dialect = line.ends_with("official") ? "official" : line.ends_with("community") ? "community" : "extended"
+        how = jmespath.Settings(dialect: dialect)
+        continue
+      }
+      let parts = line.split("  =>  ")
+      let answer = ask_with(parts[0], document, how)
+      if answer != parts[parts.len() - 1] {
+        wrong.push("{name}: {parts[0]}  =>  {answer}")
+      }
+      ran++
+    }
+  }
+  assert_eq(wrong, [])
+  assert(ran > 250, "{ran}")
+}

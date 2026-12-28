@@ -6,11 +6,12 @@
 import jsonvalue
 import functions.builtin.{Builtin, Kind, params, written}
 import functions.letters.{count}
-import functions.lists.{Keys, Making, best_of, keys_of, order_of_numbers, order_of_texts}
-import functions.numbers.{NOT_WHOLE, calculated, negative, rounded, sum}
+import functions.{casing}
+import functions.lists.{Keys, Making, best_of, keys_of, order_of}
+import functions.numbers.{NOT_WHOLE, calculated, negative, rounded, sum, sum_of_units}
 import functions.own.{Function}
 import functions.texts.{around, backwards, found, split, trimmed}
-import searching.env.{Env, is_kind}
+import searching.env.{Env, article, is_kind}
 
 /*
   One call. For a function with an `&expression`, `results` has what it found in each
@@ -40,7 +41,10 @@ type Call {
 
   fn number(self, i: Int) -> String! {
     match self.given[i] {
-      Number(t) -> t
+      Number(t) -> {
+        self.env.spend_text(t.len())?
+        t
+      }
       _ -> return self.wrong(i)
     }
   }
@@ -110,9 +114,8 @@ type Call {
   fn found_keys(self) -> Keys! {
     let keys = keys_of(self.results)
     if keys.bad >= 0 {
-      let first = self.results[0].kind()
-      let bad = self.results[keys.bad].kind()
-      let but = keys.bad == 0 ? "" : " after a {first}"
+      let bad = article(self.results[keys.bad])
+      let but = keys.bad == 0 ? "" : " after {article(self.results[0])}"
       return self.env.fail(self.at, "invalid-type", "{self.name.text()} needs a number for each item, or a string for each: it found {bad}{but}")
     }
     keys
@@ -148,13 +151,14 @@ private fn numbers(c: Call) -> jsonvalue.Value! {
     }
     _ -> {
       let keys = c.keys(0)
-      if keys.texts.len() > 0 and not keys.numbers {
+      if keys.values.len() > 0 and not keys.numbers {
         return c.wrong(0)
       }
-      if c.name == "avg" and keys.texts.len() == 0 {
+      if c.name == "avg" and keys.values.len() == 0 {
         return jsonvalue.Null
       }
-      match total(keys.texts, c.name == "avg") {
+      c.env.spend_text(keys.bytes())?
+      match total(keys, c.name == "avg") {
         some(t) -> jsonvalue.Number(t)
         none -> return c.env.fail(c.at, "not-a-number", "{c.name.text()} of these is larger than a number can be")
       }
@@ -163,26 +167,26 @@ private fn numbers(c: Call) -> jsonvalue.Value! {
 }
 
 // The sum, or the average.
-private fn total(texts: List[String], average: Bool) -> String? {
-  match sum(texts) {
-    some(t) -> average ? calculated("/", t, "{texts.len()}") : t
+private fn total(keys: Keys, average: Bool) -> String? {
+  let all = keys.places >= 0 ? sum_of_units(keys.units, keys.places) : none
+  let sum_ = match all {
+    some(_) -> all
+    none -> sum(keys.texts())
+  }
+  match sum_ {
+    some(t) -> average ? calculated("/", t, "{keys.values.len()}") : t
     none -> none
   }
 }
 
 private fn ordering(c: Call) -> jsonvalue.Value! {
-  let by = c.results.len() > 0 or c.name == "max_by" or c.name == "min_by" or c.name == "sort_by" or c.name == "group_by"
   let items = c.array(0)
-  let keys = by ? c.found_keys() : c.keys(0)
   if c.name == "group_by" {
-    return grouped(c, items, keys)
+    return grouped(c, items)
   }
-  var bytes = 0
-  if not keys.numbers {
-    for key in keys.texts {
-      bytes += key.len()
-    }
-  }
+  let by = c.name == "max_by" or c.name == "min_by" or c.name == "sort_by"
+  let keys = by ? c.found_keys() : c.keys(0)
+  let bytes = keys.bytes()
   if c.name == "sort" or c.name == "sort_by" {
     // Each is compared about as often as the length has binary digits.
     var rounds = 0
@@ -192,7 +196,7 @@ private fn ordering(c: Call) -> jsonvalue.Value! {
       n = n / 2
     }
     c.env.spend((items.len() + bytes / 16) * rounds)?
-    let places = keys.numbers ? order_of_numbers(keys.texts) : order_of_texts(keys.texts)
+    let places = order_of(keys)
     var out: List[jsonvalue.Value] = []
     for i in places {
       out.push(items[i])
@@ -203,29 +207,31 @@ private fn ordering(c: Call) -> jsonvalue.Value! {
     return jsonvalue.Null
   }
   c.env.spend_text(bytes)?
-  items[best_of(keys.texts, keys.numbers, c.name == "max" or c.name == "max_by")]
+  items[best_of(keys, c.name == "max" or c.name == "max_by")]
 }
 
-// The items by their key, which must be a text. The groups come in the order of their
-// first item.
-private fn grouped(c: Call, items: List[jsonvalue.Value], keys: Keys) -> jsonvalue.Value! {
-  if keys.numbers {
-    return c.env.fail(c.at, "invalid-type", "group_by needs a string for each item, and found a number: to_string() makes one")
-  }
+// The items by their key, in the order of their first one. An item without a key is left
+// out, as the specification says.
+private fn grouped(c: Call, items: List[jsonvalue.Value]) -> jsonvalue.Value! {
   if items.len() == 0 {
     return jsonvalue.Null
   }
   var made = Making()
   var groups: List[List[jsonvalue.Value]] = []
   for i in 0..items.len() {
-    let key = keys.texts[i]
-    c.env.spend_text(key.len())?
-    let at = made.place(key)
-    if at < 0 {
-      made.set(key, jsonvalue.Null)
-      groups.push([items[i]])
-    } else {
-      groups[at].push(items[i])
+    match c.results[i] {
+      Str(key) -> {
+        c.env.spend_text(key.len())?
+        let at = made.place(key)
+        if at < 0 {
+          made.set(key, jsonvalue.Null)
+          groups.push([items[i]])
+        } else {
+          groups[at].push(items[i])
+        }
+      }
+      Null -> {}
+      _ -> return c.env.fail(c.at, "invalid-type", "group_by needs a string for each item, and found {article(c.results[i])}: to_string() makes one")
     }
   }
   for i in 0..groups.len() {
@@ -339,7 +345,7 @@ private fn general(c: Call) -> jsonvalue.Value! {
     }
     Reverse -> match c.given[0] {
       Str(s) -> {
-        c.env.spend_text(s.len())?
+        c.env.spend_letters(s.len())?
         jsonvalue.Str(backwards(s))
       }
       _ -> {
@@ -353,7 +359,11 @@ private fn general(c: Call) -> jsonvalue.Value! {
       Str(_) -> c.given[0]
       _ -> {
         c.env.measure(c.given[0])?
-        jsonvalue.Str(c.given[0].encode())
+        let json = c.given[0].encode()
+
+        // Writing JSON takes longer than reading a text, and a text in it gets longer.
+        c.env.spend_letters(json.len())?
+        jsonvalue.Str(json)
       }
     }
     _ -> jsonvalue.Str(c.given[0].kind())
@@ -364,20 +374,28 @@ private fn texts(c: Call) -> jsonvalue.Value! {
   match c.name {
     StartsWith -> jsonvalue.Bool(c.text(0)?.starts_with(c.text(1)))
     EndsWith -> jsonvalue.Bool(c.text(0)?.ends_with(c.text(1)))
-    Lower -> jsonvalue.Str(c.text(0)?.lower())
-    Upper -> jsonvalue.Str(c.text(0)?.upper())
+    Lower, Upper -> {
+      let s = c.text(0)
+      if not casing.is_ascii(s) {
+        c.env.spend_letters(s.len())?
+      }
+      jsonvalue.Str(c.name == "upper" ? casing.upper(s) : casing.lower(s))
+    }
     Join -> {
       let by = c.text(0)
       let keys = c.keys(1)
       if keys.numbers {
         return c.wrong(1)
       }
-      join(c, keys.texts, by)
+      join(c, keys.texts(), by)
     }
     FindFirst, FindLast -> {
       let s = c.text(0)
       let from = c.whole_or(2, 0)
       let to = c.whole_or(3, s.len())
+      if c.name == "find_last" {
+        c.env.spend_letters(s.len())?
+      }
       match found(s, c.text(1), from, to, c.name == "find_last") {
         some(at) -> jsonvalue.int(at)
         none -> jsonvalue.Null
@@ -400,12 +418,19 @@ private fn texts(c: Call) -> jsonvalue.Value! {
     }
     Replace -> {
       let parts = around(c.text(0), c.text(1), c.count_or(3, -1))
+      c.env.spend(parts.len())?
       join(c, parts, c.text(2))
     }
-    Split -> jsonvalue.strings(split(c.text(0), c.text(1), c.count_or(2, -1)))
+    Split -> {
+      let parts = split(c.text(0), c.text(1), c.count_or(2, -1))
+      c.env.spend(parts.len())?
+      jsonvalue.strings(parts)
+    }
     _ -> {
       let chars = c.given.len() > 1 ? c.text(1) : ""
-      jsonvalue.Str(trimmed(c.text(0), chars, c.name != "trim_right", c.name != "trim_left"))
+      let s = c.text(0)
+      c.env.spend_letters(s.len() + chars.len())?
+      jsonvalue.Str(trimmed(s, chars, c.name != "trim_right", c.name != "trim_left"))
     }
   }
 }

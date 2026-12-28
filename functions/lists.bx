@@ -3,7 +3,7 @@
 */
 
 import jsonvalue
-import functions.numbers.{NOT_SCALED, order, places_of, scaled}
+import functions.numbers.{MICRO, NOT_SCALED, order, places_of, scaled}
 
 // From this many fields on, jsonvalue finds a field with a Map.
 let INDEXED = 17
@@ -54,6 +54,87 @@ type Making {
   }
 }
 
+// ================================================================ keys
+
+/*
+  What a list is sorted, compared or added by: all numbers, or all texts.
+*/
+type Keys {
+  values: List[jsonvalue.Value]
+  numbers: Bool = false
+
+  // The place of the first one that is neither, or isn't as the first one is. -1 when
+  // they're fine.
+  bad: Int = -1
+
+  // Numbers as whole numbers of a small unit, `places` behind the point: read once here,
+  // and not for each comparison. `places` is -1 when one of them doesn't fit.
+  units: List[Int] = []
+  places: Int = -1
+
+  // How many bytes the texts have that must be read again to compare them.
+  fn bytes(self) -> Int {
+    var bytes = 0
+    if self.places < 0 {
+      for text in self.texts() {
+        bytes += text.len()
+      }
+    }
+    bytes
+  }
+
+  fn texts(self) -> List[String] {
+    var out: List[String] = []
+    for value in self.values {
+      match value {
+        Number(t) -> out.push(t)
+        Str(s) -> out.push(s)
+        _ -> {}
+      }
+    }
+    out
+  }
+}
+
+fn keys_of(values: List[jsonvalue.Value]) -> Keys {
+  if values.len() == 0 {
+    return Keys(values)
+  }
+  match values[0] {
+    Number(t) -> {
+      let places = places_of(t)
+      let keys = number_keys(values, places)
+      keys.bad < 0 and keys.places < 0 and places < MICRO ? number_keys(values, MICRO) : keys
+    }
+    _ -> {
+      for i in 0..values.len() {
+        if not values[i].is_string() {
+          return Keys(values, bad: i)
+        }
+      }
+      Keys(values)
+    }
+  }
+}
+
+private fn number_keys(values: List[jsonvalue.Value], places: Int) -> Keys {
+  var units: List[Int] = []
+  var fits = true
+  for i in 0..values.len() {
+    match values[i] {
+      Number(t) -> {
+        if fits {
+          let n = scaled(t, places)
+          fits = n != NOT_SCALED
+          units.push(n)
+        }
+      }
+      _ -> return Keys(values, true, i)
+    }
+  }
+  fits ? Keys(values, true, -1, units, places) : Keys(values, true)
+}
+
 // ================================================================ order
 
 type Whole {
@@ -66,39 +147,25 @@ type Exact {
   at: Int
 }
 
+// How many places in a list fit beside a number.
+let PLACES = 1_048_576
+
 // In which order the items come: the place of the smallest key, then the next. Equal
 // ones stay as they were.
-fn order_of_numbers(keys: List[String]) -> List[Int] {
-  let places = places_of(keys)
-  var units: List[Int] = []
-  var least = 0
-  var most = 0
-  for key in keys {
-    let n = places < 0 ? NOT_SCALED : scaled(key, places)
-    if n == NOT_SCALED {
-      return order_of_others(keys)
-    }
-    least = n < least ? n : least
-    most = n > most ? n : most
-    units.push(n)
+fn order_of(keys: Keys) -> List[Int] {
+  if keys.places >= 0 {
+    return order_of_units(keys.units)
   }
-
-  // A number and its place in one Int, when both fit: the fastest there is to sort.
-  if keys.len() < PLACES and most - least < 4_000_000_000_000 {
-    for i in 0..units.len() {
-      units[i] = (units[i] - least) * PLACES + i
-    }
-    units.sort()
-    for i in 0..units.len() {
-      units[i] = units[i] % PLACES
-    }
-    return units
+  let texts = keys.texts()
+  var all: List[Exact] = []
+  for i in 0..texts.len() {
+    all.push(Exact(texts[i], i))
   }
-  var all: List[Whole] = []
-  for i in 0..units.len() {
-    all.push(Whole(units[i], i))
+  if keys.numbers {
+    all.sort_with(fn(a, b) => order(a.key, b.key) < 0)
+  } else {
+    all.sort_by(fn(x) => x.key)
   }
-  all.sort_by(fn(x) => x.key)
   var out: List[Int] = []
   for x in all {
     out.push(x.at)
@@ -106,29 +173,31 @@ fn order_of_numbers(keys: List[String]) -> List[Int] {
   out
 }
 
-// How many places fit beside a number.
-let PLACES = 1_048_576
-
-private fn order_of_others(keys: List[String]) -> List[Int] {
-  var all: List[Exact] = []
-  for i in 0..keys.len() {
-    all.push(Exact(keys[i], i))
+private fn order_of_units(units: List[Int]) -> List[Int] {
+  var least = 0
+  var most = 0
+  for n in units {
+    least = n < least ? n : least
+    most = n > most ? n : most
   }
-  all.sort_with(fn(a, b) => order(a.key, b.key) < 0)
-  places(all)
-}
+  var out: List[Int] = []
 
-fn order_of_texts(keys: List[String]) -> List[Int] {
-  var all: List[Exact] = []
-  for i in 0..keys.len() {
-    all.push(Exact(keys[i], i))
+  // A number and its place in one Int, when both fit: the fastest there is to sort.
+  if units.len() < PLACES and most - least < 4_000_000_000_000 {
+    for i in 0..units.len() {
+      out.push((units[i] - least) * PLACES + i)
+    }
+    out.sort()
+    for i in 0..out.len() {
+      out[i] = out[i] % PLACES
+    }
+    return out
+  }
+  var all: List[Whole] = []
+  for i in 0..units.len() {
+    all.push(Whole(units[i], i))
   }
   all.sort_by(fn(x) => x.key)
-  places(all)
-}
-
-private fn places(all: List[Exact]) -> List[Int] {
-  var out: List[Int] = []
   for x in all {
     out.push(x.at)
   }
@@ -136,10 +205,14 @@ private fn places(all: List[Exact]) -> List[Int] {
 }
 
 // Where the smallest key is, or the largest. The first one, when there are several.
-fn best_of(keys: List[String], numbers: Bool, largest: Bool) -> Int {
+fn best_of(keys: Keys, largest: Bool) -> Int {
+  if keys.places >= 0 {
+    return best_unit(keys.units, largest)
+  }
+  let texts = keys.texts()
   var best = 0
-  for i in 1..keys.len() {
-    let turn = numbers ? order(keys[i], keys[best]) : keys[i] < keys[best] ? -1 : keys[i] == keys[best] ? 0 : 1
+  for i in 1..texts.len() {
+    let turn = keys.numbers ? order(texts[i], texts[best]) : texts[i] < texts[best] ? -1 : texts[i] == texts[best] ? 0 : 1
     if (largest and turn > 0) or (not largest and turn < 0) {
       best = i
     }
@@ -147,44 +220,12 @@ fn best_of(keys: List[String], numbers: Bool, largest: Bool) -> Int {
   best
 }
 
-// ================================================================ keys
-
-/*
-  The keys to compare: all numbers, or all texts. `bad` is the place of the first one
-  that is neither, or isn't as the first one is; -1 when they're fine.
-*/
-type Keys {
-  texts: List[String] = []
-  numbers: Bool = false
-  bad: Int = -1
-}
-
-fn keys_of(values: List[jsonvalue.Value]) -> Keys {
-  var out = Keys()
-  for i in 0..values.len() {
-    match values[i] {
-      Number(t) -> {
-        if i == 0 {
-          out.numbers = true
-        }
-        if not out.numbers {
-          out.bad = i
-          return out
-        }
-        out.texts.push(t)
-      }
-      Str(s) -> {
-        if out.numbers {
-          out.bad = i
-          return out
-        }
-        out.texts.push(s)
-      }
-      _ -> {
-        out.bad = i
-        return out
-      }
+private fn best_unit(units: List[Int], largest: Bool) -> Int {
+  var best = 0
+  for i in 1..units.len() {
+    if largest ? units[i] > units[best] : units[i] < units[best] {
+      best = i
     }
   }
-  out
+  best
 }

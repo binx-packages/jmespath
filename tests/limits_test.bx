@@ -1,0 +1,122 @@
+/*
+  Expressions that want harm: that ask for more than any computer has, that go deeper
+  and deeper, that never end. Each one is refused, and soon.
+*/
+
+import jmespath
+import jsonvalue
+import tests.helping.{ask, ask_with, reason}
+import time
+
+let SMALL = jmespath.Settings(work: 100_000)
+
+private fn seconds(from: Int) -> Float {
+  (time.now_ms() - from).to_float() / 1_000.0
+}
+
+private fn many(one: String, n: Int) -> String {
+  "[" + (one + ",").repeat(n - 1) + one + "]"
+}
+
+// ================================================================ reading
+
+fn test_how_long_an_expression_may_be() {
+  let how = jmespath.Settings(length: 5)
+  assert_eq(ask_with("abcde", "\{}", how), "null")
+  assert_eq(ask_with("abcdef", "\{}", how), "limit column 6: the expression is longer than 5 bytes (the setting `length`)")
+}
+
+// 60,000 signs that each open something new.
+fn test_how_deep_an_expression_may_go() {
+  let start = time.now_ms()
+  for one in ["(", "[", "!", "-", "\{a:", "a[?", "abs(", "&", "a||", "a|", "a.", "a[*].", "a+", "a?", "a?b:", "let $a=", "let $a=b in ", "*.", "[*].[", "@[", "+", "sort_by(@,&"] {
+    let question = one.repeat(60_000 / one.len())
+    let said = reason(question + "a", "null", jmespath.Settings())
+    assert(said == "limit" or said == "syntax" or said == "", "{one} {said}")
+  }
+  assert(seconds(start) < 20.0)
+
+  for one in ["(", "!", "-", "a[?"] {
+    assert_eq(reason(one.repeat(300) + "a", "null", jmespath.Settings()), "limit")
+  }
+  let how = jmespath.Settings(depth: 10)
+  assert_eq(reason("!".repeat(9) + "a", "null", how), "")
+  assert_eq(ask_with("!".repeat(12) + "a", "null", how), "limit column 12: this goes deeper than 10 levels (the setting `depth`)")
+}
+
+// Operators and steps in a row aren't deep.
+fn test_long_chains() {
+  assert_eq(ask("a || ".repeat(5_000) + "`1`", "null"), "1")
+  assert_eq(ask("`1` && ".repeat(5_000) + "`2`", "null"), "2")
+  assert_eq(ask("@ | ".repeat(5_000) + "@", "7"), "7")
+  assert_eq(ask("a" + ".a".repeat(5_000), "\{}"), "null")
+  assert_eq(ask(many("`1`", 5_000) + " | length(@)", "0"), "5000")
+}
+
+// ================================================================ the size of the answer
+
+fn test_answers_that_double() {
+  let start = time.now_ms()
+  let twice = ["[@,@]", "[@,@][]", "\{a:@,b:@}", "merge(\{a:@}, \{b:@})", "map(&[@,@], [@])", "[@,@][*].[@,@]", "zip([@,@],[@,@])", "[@,@][:]", "[@,@][?@]", "to_array([@,@])", "items(\{a:@,b:@})", "not_null([@,@])", "[@,@] || a", "let $x = @ in [$x,$x]", "to_string([@,@])", "join('', [to_string(@), to_string(@)])", "replace(to_string(@), '1', '11')"]
+  for one in twice {
+    let question = (one + " | ").repeat(60) + "@"
+    assert_eq("{one} {reason(question, "1", jmespath.Settings())}", "{one} limit")
+  }
+  assert(seconds(start) < 20.0, "{seconds(start)}")
+}
+
+// The whole document for each of its items, and again.
+fn test_the_whole_document_for_each_item() {
+  let list = many("1", 300)
+  for q in ["[*].[$]", "[*].[$[*].[$]]", "let $a = @ in [*].[$a] | [*].[$a]", "map(&map(&$, $), @)", "[?$ == $]", "[*].to_string($)", "[?contains($, `2`)]", "[*].sort($)", "[*].sum($)", "sort_by(@, &sum($))"] {
+    assert_eq("{q} {reason(q, list, jmespath.Settings(work: 20_000))}", "{q} limit")
+  }
+}
+
+fn test_deep_answers() {
+  // Each step is one level more: refused by the depth, whatever the work.
+  for one in ["[@]", "\{a: @}", "to_array([@])", "map(&[@], [@])"] {
+    let q = (one + " | ").repeat(400) + "@"
+    assert_eq("{one} {reason(q, "1", jmespath.Settings(work: 0))}", "{one} limit")
+  }
+  assert_eq(ask("[@] | ".repeat(100) + "@", "1").len(), 201)
+}
+
+// ================================================================ work
+
+fn test_work_is_counted_in_every_function() {
+  let document = '{"m": 0.' + "0".repeat(20_000) + '1, "n": ' + "9".repeat(20_000) + ', "t": "' + "é b".repeat(10_000) + '", "a": "' + "a".repeat(20_000) + '", "l": ' + many("3", 2_000) + ', "s": ' + many('"Laval"', 2_000) + "}"
+  let all = [
+    "abs(n)", "ceil(n)", "-n", "m + m", "n == n", "n < n", "sum([m])", "max([n])", "sort([n, n])", "to_number(a)",
+    "upper(t)", "lower(t)", "length(t)", "reverse(t)", "t[::-1]", "t[1:]", "trim(t)", "trim(a, a)", "split(t, '')", "split(a, 'a')", "split(a, 'x')", "replace(a, 'a', '')", "replace(a, 'x', 'y')", "find_first(a, 'x')", "find_last(a, 'x')",
+    "contains(a, 'x')", "contains(l, 'x')", "starts_with(a, a)", "ends_with(a, a)", "a == a", "join(a, s)", "pad_left('', `20000`)", "pad_right(a, `20001`)", "to_string(l)",
+    "sort(l)", "sort(s)", "min(s)", "sum(l)", "avg(l)", "zip(l, l)", "items($)", "from_items(zip(s, l))", "group_by(s, &@)", "sort_by(l, &@)", "min_by(s, &@)", "map(&@, l)", "l[*]", "l[]", "l[?@]", "l[::2]", "l == l", "reverse(l)", "keys($)", "values($)", "merge($, $)", "l[?@ == n]"
+  ]
+  let start = time.now_ms()
+  let lots = jmespath.Settings(length: 10_000_000, work: 100_000)
+  for one in all {
+    assert_eq("{one} {reason(many(one, 60_000), document, lots)}", "{one} limit")
+  }
+  assert(seconds(start) < 60.0, "{seconds(start)}")
+}
+
+fn test_the_message_and_no_limit() {
+  let q = "[*].[@] | length(@)"
+  assert_eq(ask_with(q, many("1", 200), jmespath.Settings(work: 10)), "limit column 1: this search takes more than 10 steps (the setting `work`)")
+  assert_eq(ask_with(q, many("1", 200), jmespath.Settings(work: 0)), "200")
+  assert_eq(reason("pad_left('a', `9000000000000000000`)", "null", jmespath.Settings()), "limit")
+  assert_eq(reason("pad_left('a', `9000000000`, 'é')", "null", SMALL), "limit")
+}
+
+// What a function of the program is asked for counts as well.
+fn test_work_of_a_function_of_the_program() {
+  let again = jmespath.function("again", forever).takes("expression")
+  assert_eq(reason("again(&[@, @])", "1", jmespath.Settings(functions: [again], work: 1_000)), "limit")
+}
+
+fn forever(given: jmespath.Given) -> jsonvalue.Value! {
+  while given.use(0, jsonvalue.int(1))?.len() > 0 {
+    continue
+  }
+  jsonvalue.Null
+}

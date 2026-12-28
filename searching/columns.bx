@@ -11,7 +11,7 @@ import expressions.node.{Comparison, Node}
 import functions.lists.{Making}
 import functions.numbers.{MICRO, NOT_SCALED, scaled}
 import searching.env.{Env}
-import searching.evaluate.{compare, look, truthy}
+import searching.evaluate.{compare, first_null, look, truthy}
 
 // ================================================================ values
 
@@ -65,15 +65,6 @@ private fn pluck(items: List[jsonvalue.Value], name: String) -> List[jsonvalue.V
   out
 }
 
-private fn has_null(items: List[jsonvalue.Value]) -> Bool {
-  for item in items {
-    if item.is_null() {
-      return true
-    }
-  }
-  false
-}
-
 // `{id: id, city: city}` of each.
 private fn members(env: Env, n: Node, names: List[String], nodes: List[Node], items: List[jsonvalue.Value]) -> List[jsonvalue.Value]! {
   var made = Making()
@@ -82,7 +73,7 @@ private fn members(env: Env, n: Node, names: List[String], nodes: List[Node], it
   }
 
   // A name that comes twice, and an item that is null, take the long way.
-  if made.names.len() < names.len() or has_null(items) {
+  if made.names.len() < names.len() or first_null(items) >= 0 {
     return one_by_one(env, n, items)
   }
   let columns = columns_of(env, nodes, items)
@@ -95,7 +86,7 @@ private fn members(env: Env, n: Node, names: List[String], nodes: List[Node], it
 
 // `[id, city]` of each.
 private fn lists(env: Env, n: Node, nodes: List[Node], items: List[jsonvalue.Value]) -> List[jsonvalue.Value]! {
-  if has_null(items) {
+  if first_null(items) >= 0 {
     return one_by_one(env, n, items)
   }
   let columns = columns_of(env, nodes, items)
@@ -125,13 +116,173 @@ private fn row(columns: List[List[jsonvalue.Value]], i: Int) -> List[jsonvalue.V
 // ================================================================ conditions
 
 /*
-  Whether a node holds for each of the items. Only for a condition without functions:
-  one of those may fail, and must not even start where an `&&` before it says no.
+  The items for which a node holds. `calm` says that it has no functions: one of those
+  may fail, and must not even start where an `&&` before it says no.
 */
-fn holds(env: Env, n: Node, items: List[jsonvalue.Value]) -> List[Bool]! {
+fn chosen(env: Env, n: Node, items: List[jsonvalue.Value], calm: Bool) -> List[jsonvalue.Value]! {
+  match n {
+    // Each condition only looks at what the ones before it left.
+    AllOf(nodes) -> {
+      var left = items
+      for node in nodes {
+        left = chosen(env, node, left, calm)
+      }
+      return left
+    }
+
+    // A field that is true, or has something in it.
+    Path(_) -> {
+      let values = column(env, n, items)
+      var out: List[jsonvalue.Value] = []
+      for i in 0..values.len() {
+        if truthy(values[i]) {
+          out.push(items[i])
+        }
+      }
+      return out
+    }
+
+    // The most common by far: a field and a value that is there.
+    Compare(how, left, right) -> match constant(env, right) {
+      some(b) -> match left {
+        Path(names) -> return chosen_by(env, how, names, b, items)
+        _ -> {}
+      }
+      none -> {}
+    }
+    _ -> {}
+  }
+  var out: List[jsonvalue.Value] = []
+  if calm {
+    let fits = holds(env, n, items)
+    for i in 0..items.len() {
+      if fits[i] {
+        out.push(items[i])
+      }
+    }
+  } else {
+    for item in items {
+      if truthy(look(env, n, item)) {
+        out.push(item)
+      }
+    }
+  }
+  out
+}
+
+// `name == b`, `name < b` and so on, with nothing made on the way but the list.
+private fn chosen_by(env: Env, how: Comparison, names: List[String], b: jsonvalue.Value, items: List[jsonvalue.Value]) -> List[jsonvalue.Value]! {
+  var of = items
+  for k in 0..names.len() - 1 {
+    of = pluck(of, names[k])
+  }
+  let test = tester(env, how, b, items.len())
+  let name = names[names.len() - 1]
+  var out: List[jsonvalue.Value] = []
+  var guess = 0
+  for i in 0..of.len() {
+    let value = match of[i] {
+      Obj(f) -> {
+        if guess < 0 or guess >= f.names.len() or f.names[guess] != name {
+          guess = f.find(name)
+        }
+        guess < 0 ? jsonvalue.Null : f.vals[guess]
+      }
+      _ -> jsonvalue.Null
+    }
+    var yes = test.quick(value)
+    if yes == UNSURE {
+      yes = test.long(value)
+    }
+    if yes == 1 {
+      out.push(items[i])
+    }
+  }
+  out
+}
+
+/*
+  A value to compare many others with, read once.
+*/
+private type Tester {
+  env: Env
+  how: Comparison
+  b: jsonvalue.Value
+
+  // `==` or `!=` with a text.
+  is_text: Bool = false
+  text: String = ""
+
+  // With a number, in millionths.
+  is_number: Bool = false
+  limit: Int = 0
+
+  // 1 when it holds, 0 when not, and UNSURE when that takes a longer look.
+  fn quick(self, value: jsonvalue.Value) -> Int {
+    match value {
+      Str(s) -> {
+        if self.is_text {
+          return (s == self.text) == (self.how == "==") ? 1 : 0
+        }
+      }
+      Number(t) -> {
+        if self.is_number {
+          let n = scaled(t, MICRO)
+          if n != NOT_SCALED {
+            return fits(self.how, n, self.limit) ? 1 : 0
+          }
+        }
+      }
+      _ -> {}
+    }
+    UNSURE
+  }
+
+  fn long(self, value: jsonvalue.Value) -> Int! {
+    truthy(compare(self.env, self.how, value, self.b)) ? 1 : 0
+  }
+}
+
+let UNSURE = -1
+
+private fn fits(how: Comparison, n: Int, limit: Int) -> Bool {
+  match how {
+    Equal -> n == limit
+    Different -> n != limit
+    Less -> n < limit
+    LessOrEqual -> n <= limit
+    More -> n > limit
+    MoreOrEqual -> n >= limit
+  }
+}
+
+private fn tester(env: Env, how: Comparison, b: jsonvalue.Value, times: Int) -> Tester! {
+  match b {
+    Str(text) -> {
+      env.spend_text(text.len() * times)?
+      Tester(env, how, b, is_text: how == "==" or how == "!=", text: text)
+    }
+    Number(text) -> {
+      let limit = scaled(text, MICRO)
+      Tester(env, how, b, is_number: limit != NOT_SCALED, limit: limit)
+    }
+    _ -> Tester(env, how, b)
+  }
+}
+
+// Whether a node holds for each of the items. Only for one without functions.
+private fn holds(env: Env, n: Node, items: List[jsonvalue.Value]) -> List[Bool]! {
   match n {
     Compare(how, left, right) -> match constant(env, right) {
-      some(b) -> against(env, how, column(env, left, items), b)
+      some(b) -> {
+        let test = tester(env, how, b, items.len())
+        var out: List[Bool] = []
+        for value in column(env, left, items) {
+          let yes = test.quick(value)
+          out.push((yes == UNSURE ? test.long(value) : yes) == 1)
+        }
+        out
+      }
       none -> {
         let a = column(env, left, items)
         let b = column(env, right, items)
@@ -177,66 +328,6 @@ private fn together(env: Env, nodes: List[Node], items: List[jsonvalue.Value], e
     let more = holds(env, nodes[k], items)
     for i in 0..out.len() {
       out[i] = every ? out[i] and more[i] : out[i] or more[i]
-    }
-  }
-  out
-}
-
-// Each of `values` compared with `b`.
-private fn against(env: Env, how: Comparison, values: List[jsonvalue.Value], b: jsonvalue.Value) -> List[Bool]! {
-  match b {
-    Str(text) -> {
-      if how == "==" or how == "!=" {
-        env.spend_text(text.len() * values.len())?
-        return equal_texts(values, text, how == "==")
-      }
-    }
-    Number(text) -> {
-      let limit = scaled(text, MICRO)
-      if limit != NOT_SCALED {
-        return against_number(env, how, values, b, limit)
-      }
-    }
-    _ -> {}
-  }
-  var out: List[Bool] = []
-  for value in values {
-    out.push(truthy(compare(env, how, value, b)))
-  }
-  out
-}
-
-private fn equal_texts(values: List[jsonvalue.Value], text: String, yes: Bool) -> List[Bool] {
-  var out: List[Bool] = []
-  for value in values {
-    match value {
-      Str(s) -> out.push((s == text) == yes)
-      _ -> out.push(not yes)
-    }
-  }
-  out
-}
-
-private fn against_number(env: Env, how: Comparison, values: List[jsonvalue.Value], b: jsonvalue.Value, limit: Int) -> List[Bool]! {
-  var out: List[Bool] = []
-  for value in values {
-    match value {
-      Number(t) -> {
-        let n = scaled(t, MICRO)
-        if n == NOT_SCALED {
-          out.push(truthy(compare(env, how, value, b)))
-        } else {
-          out.push(match how {
-            Equal -> n == limit
-            Different -> n != limit
-            Less -> n < limit
-            LessOrEqual -> n <= limit
-            More -> n > limit
-            MoreOrEqual -> n >= limit
-          })
-        }
-      }
-      _ -> out.push(how == "!=")
     }
   }
   out
