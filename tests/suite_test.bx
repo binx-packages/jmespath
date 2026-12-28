@@ -1,0 +1,18 @@
+/*
+  The official compliance suite (tests/data/compliance), all of it.
+*/
+
+import jmespath
+import tests.suites
+
+fn test_the_official_suite() -> ! {
+  let ran = suites.run("tests/data/compliance", jmespath.Settings())
+  assert_eq(ran.bad, [])
+  assert_eq(ran.count, 908)
+}
+
+fn test_the_official_suite_with_nothing_more_than_the_specification() -> ! {
+  let ran = suites.run("tests/data/compliance", jmespath.Settings(dialect: "official"))
+  assert_eq(ran.bad, [])
+  assert_eq(ran.count, 908)
+}

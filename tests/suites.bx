@@ -1,0 +1,59 @@
+/*
+  Runs the cases of a compliance suite: files with documents, expressions and what
+  they must give.
+*/
+
+import fs
+import jmespath
+import jsonvalue
+
+type Ran {
+  count: Int = 0
+
+  // What is wrong, one text for each case.
+  bad: List[String] = []
+}
+
+fn field(v: jsonvalue.Value, name: String) -> jsonvalue.Value {
+  v.get(name) ?? jsonvalue.Null
+}
+
+// What is wrong with a case, or "".
+private fn problem_of(given: jsonvalue.Value, one: jsonvalue.Value, how: jmespath.Settings) -> String {
+  let expression = field(one, "expression").as_string() ?? ""
+  let wanted = field(one, "error").as_string() ?? ""
+  let query = jmespath.compile_with(expression, how) catch e {
+    return (e.fields["reason"] ?? "") == wanted ? "" : "{expression}\n    {e.message}"
+  }
+  let found = query.search(given) catch e {
+    return (e.fields["reason"] ?? "") == wanted ? "" : "{expression}\n    {e.message}"
+  }
+  if wanted != "" {
+    return "{expression}\n    gave {found.encode()} and not {wanted}"
+  }
+  if one.has("bench") or found.equals(field(one, "result")) {
+    return ""
+  }
+  "{expression}\n    gave {found.encode()} and not {field(one, "result").encode()}"
+}
+
+// Runs the cases of every file in a folder.
+fn run(folder: String, how: jmespath.Settings) -> Ran! {
+  var out = Ran()
+  for name in fs.list(folder) {
+    if not name.ends_with(".json") {
+      continue
+    }
+    let suites = jsonvalue.parse(fs.read("{folder}/{name}"))
+    for suite in suites.items() {
+      for one in field(suite, "cases").items() {
+        out.count++
+        let wrong = problem_of(field(suite, "given"), one, how)
+        if wrong != "" {
+          out.bad.push("{name}: {wrong}")
+        }
+      }
+    }
+  }
+  out
+}

@@ -1,0 +1,260 @@
+/*
+  The words and signs of an expression.
+*/
+
+import jsonvalue
+import expressions.problem.{problem}
+
+enum Mark {
+  End = "the end"
+  Name = "a name"
+  Quoted = "a name in quotes"
+  Json = "a value in backticks"
+  Raw = "a text in quotes"
+  Digits = "a number"
+  Var = "a variable"
+
+  Dot = "'.'"
+  Star = "'*'"
+  Flatten = "'[]'"
+  Where = "'[?'"
+  OpenList = "'['"
+  CloseList = "']'"
+  OpenObject = "'\{'"
+  CloseObject = "'}'"
+  Open = "'('"
+  Close = "')'"
+  Comma = "','"
+  Colon = "':'"
+  At = "'@'"
+  Dollar = "'$'"
+  Ampersand = "'&'"
+  Question = "'?'"
+  Assign = "'='"
+
+  Bar = "'|'"
+  Or = "'||'"
+  And = "'&&'"
+  Bang = "'!'"
+  Eq = "'=='"
+  Ne = "'!='"
+  Lt = "'<'"
+  Le = "'<='"
+  Gt = "'>'"
+  Ge = "'>='"
+  PlusSign = "'+'"
+  MinusSign = "'-'"
+  Cross = "'×'"
+  Slash = "'/'"
+  Slashes = "'//'"
+  Percent = "'%'"
+}
+
+type Token {
+  mark: Mark
+  at: Int
+  to: Int
+
+  // A name, or the text of a literal with its escapes undone.
+  text: String = ""
+}
+
+private fn is_name_start(c: Int) -> Bool {
+  (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+}
+
+private fn is_digit(c: Int) -> Bool {
+  c >= 48 and c <= 57
+}
+
+// Where the name (or the digits) that starts before `from` ends.
+private fn name_end(text: String, from: Int) -> Int {
+  var i = from
+  let n = text.len()
+  while i < n and (is_name_start(text.byte(i)) or is_digit(text.byte(i))) {
+    i++
+  }
+  i
+}
+
+private fn digits_end(text: String, from: Int) -> Int {
+  var i = from
+  let n = text.len()
+  while i < n and is_digit(text.byte(i)) {
+    i++
+  }
+  i
+}
+
+// Where the text that is closed by `quote` ends, or -1. A backslash keeps what
+// follows it from closing.
+private fn closing(text: String, from: Int, quote: Int) -> Int {
+  var i = from
+  let n = text.len()
+  while i < n {
+    let c = text.byte(i)
+    if c == quote {
+      return i
+    }
+    i += c == 92 ? 2 : 1
+  }
+  -1
+}
+
+// Whether a name in quotes is just what stands there: no escape, no control character.
+private fn is_simple(text: String, from: Int, to: Int) -> Bool {
+  for i in from..to {
+    let c = text.byte(i)
+    if c == 92 or c < 32 {
+      return false
+    }
+  }
+  true
+}
+
+/*
+  All the tokens, the last one being `End`. With `escapes`, `\\` in a text in single
+  quotes is one backslash, as JMESPath Community has it.
+*/
+fn tokens(text: String, escapes: Bool) -> List[Token]! {
+  var out: List[Token] = []
+  let n = text.len()
+  var i = 0
+  while i < n {
+    let c = text.byte(i)
+    if c == 32 or (c >= 9 and c <= 13 and c != 11 and c != 12) {
+      i++
+      continue
+    }
+    if is_name_start(c) {
+      let to = name_end(text, i + 1)
+      out.push(Token(Name, i, to, text.slice(i, to)))
+    } else if is_digit(c) {
+      let to = digits_end(text, i + 1)
+      out.push(Token(Digits, i, to, text.slice(i, to)))
+    } else if c == 34 or c == 39 or c == 96 {
+      out.push(quoted(text, i, c, escapes))
+    } else {
+      out.push(sign(text, i, c))
+    }
+    i = out[out.len() - 1].to
+  }
+  out.push(Token(End, n, n))
+  out
+}
+
+// A name in "", a text in '' or JSON in ``.
+private fn quoted(text: String, at: Int, quote: Int, escapes: Bool) -> Token! {
+  let end = closing(text, at + 1, quote)
+  if end < 0 {
+    let sign = text.slice(at, at + 1)
+    return problem(text, at, "syntax", "the {sign} is never closed")
+  }
+  let inner = text.slice(at + 1, end)
+  if quote == 96 {
+    return Token(Json, at, end + 1, inner.replace("\\`", "`"))
+  }
+  if quote == 39 {
+    return Token(Raw, at, end + 1, unescaped(inner, escapes))
+  }
+  if is_simple(text, at + 1, end) {
+    return Token(Quoted, at, end + 1, inner)
+  }
+  let name = jsonvalue.parse(text.slice(at, end + 1)) catch e {
+    return problem(text, at, "syntax", "this name isn't a JSON string: {e.message}")
+  }
+  Token(Quoted, at, end + 1, name.as_string() ?? "")
+}
+
+private fn unescaped(inner: String, escapes: Bool) -> String {
+  if not inner.contains("\\") {
+    return inner
+  }
+  if not escapes {
+    return inner.replace("\\'", "'")
+  }
+
+  // Each pair is read once, so `\\'` is a backslash and then the end of the text.
+  var parts: List[String] = []
+  for part in inner.split("\\\\") {
+    parts.push(part.replace("\\'", "'"))
+  }
+  parts.join("\\")
+}
+
+// Which byte follows, or 0 at the end.
+private fn after(text: String, i: Int) -> Int {
+  i + 1 < text.len() ? text.byte(i + 1) : 0
+}
+
+private fn single(c: Int) -> Mark? {
+  match c {
+    46 -> Dot
+    42 -> Star
+    93 -> CloseList
+    123 -> OpenObject
+    125 -> CloseObject
+    40 -> Open
+    41 -> Close
+    44 -> Comma
+    58 -> Colon
+    64 -> At
+    63 -> Question
+    43 -> PlusSign
+    37 -> Percent
+    _ -> none
+  }
+}
+
+private fn sign(text: String, at: Int, c: Int) -> Token! {
+  match single(c) {
+    some(mark) -> return Token(mark, at, at + 1)
+    none -> {}
+  }
+  let next = after(text, at)
+  match c {
+    91 -> match next {
+      93 -> Token(Flatten, at, at + 2)
+      63 -> Token(Where, at, at + 2)
+      _ -> Token(OpenList, at, at + 1)
+    }
+    124 -> next == 124 ? Token(Or, at, at + 2) : Token(Bar, at, at + 1)
+    38 -> next == 38 ? Token(And, at, at + 2) : Token(Ampersand, at, at + 1)
+    33 -> next == 61 ? Token(Ne, at, at + 2) : Token(Bang, at, at + 1)
+    60 -> next == 61 ? Token(Le, at, at + 2) : Token(Lt, at, at + 1)
+    62 -> next == 61 ? Token(Ge, at, at + 2) : Token(Gt, at, at + 1)
+    61 -> next == 61 ? Token(Eq, at, at + 2) : Token(Assign, at, at + 1)
+    47 -> next == 47 ? Token(Slashes, at, at + 2) : Token(Slash, at, at + 1)
+    45 -> {
+      let to = digits_end(text, at + 1)
+      to > at + 1 ? Token(Digits, at, to, text.slice(at, to)) : Token(MinusSign, at, at + 1)
+    }
+    36 -> {
+      let to = name_end(text, at + 1)
+      if to == at + 1 or is_digit(next) {
+        Token(Dollar, at, at + 1)
+      } else {
+        Token(Var, at, to, text.slice(at + 1, to))
+      }
+    }
+    _ -> other_sign(text, at, c)
+  }
+}
+
+// `×`, `÷` and `−` are signs too. Anything else isn't JMESPath.
+private fn other_sign(text: String, at: Int, c: Int) -> Token! {
+  if c < 128 {
+    let shown = c < 32 or c == 127 ? "byte {c}" : text.slice(at, at + 1)
+    return problem(text, at, "syntax", "{shown} means nothing in JMESPath")
+  }
+  let size = c >= 240 ? 4 : c >= 224 ? 3 : 2
+  let letter = text.slice(at, at + size)
+  match letter {
+    "×" -> Token(Cross, at, at + size)
+    "÷" -> Token(Slash, at, at + size)
+    "−" -> Token(MinusSign, at, at + size)
+    _ -> {
+      return problem(text, at, "syntax", "{letter} means nothing in JMESPath: a name with it goes in double quotes")
+    }
+  }
+}

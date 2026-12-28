@@ -1,0 +1,100 @@
+/*
+  Functions that a program adds to the language.
+*/
+
+import jsonvalue
+import functions.builtin.{Kind, Param}
+
+/*
+  What a function was given. Its kinds were checked before it's called, so `text(0)`
+  is a text when the function takes one. An argument that isn't there is null, "" or 0.
+*/
+type Given {
+  private values: List[jsonvalue.Value]
+  private run: fn(Int, jsonvalue.Value) -> jsonvalue.Value!
+
+  // How many arguments there are.
+  fn len(self) -> Int {
+    self.values.len()
+  }
+
+  fn value(self, i: Int) -> jsonvalue.Value {
+    i >= 0 and i < self.values.len() ? self.values[i] : jsonvalue.Null
+  }
+
+  fn text(self, i: Int) -> String {
+    self.value(i).as_string() ?? ""
+  }
+
+  fn bool(self, i: Int) -> Bool {
+    self.value(i).as_bool() ?? false
+  }
+
+  // A whole number, or 0 for another one.
+  fn int(self, i: Int) -> Int {
+    self.value(i).as_int() ?? 0
+  }
+
+  fn float(self, i: Int) -> Float {
+    self.value(i).as_float() ?? 0.0
+  }
+
+  // The exact number, for money.
+  fn decimal(self, i: Int) -> Decimal {
+    self.value(i).as_decimal() ?? 0
+  }
+
+  // The items of a list.
+  fn items(self, i: Int) -> List[jsonvalue.Value] {
+    self.value(i).as_array() ?? []
+  }
+
+  // What the `&expression` at `i` finds in `item`.
+  fn use(self, i: Int, item: jsonvalue.Value) -> jsonvalue.Value! {
+    self.run(i, item)
+  }
+}
+
+// For the package: `run` answers `use`.
+fn given_of(values: List[jsonvalue.Value], run: fn(Int, jsonvalue.Value) -> jsonvalue.Value!) -> Given {
+  Given(values, run)
+}
+
+/*
+  A function of the program:
+
+    jmespath.function("cents", fn(given) => jsonvalue.int(given.int(0) * 100))
+      .takes("number")
+      .optional("string")
+*/
+type Function {
+  name: String
+  run: fn(Given) -> jsonvalue.Value!
+  params: List[Param] = []
+
+  private fn adding(self, param: Param) -> Function {
+    var out = self
+    out.params.push(param)
+    out
+  }
+
+  // The next argument.
+  fn takes(self, kind: Kind) -> Function {
+    self.adding(Param([kind]))
+  }
+
+  // The next one, which may be of several kinds.
+  fn takes_one_of(self, kinds: List[Kind]) -> Function {
+    self.adding(Param(kinds))
+  }
+
+  // One that may be missing.
+  fn optional(self, kind: Kind) -> Function {
+    self.adding(Param([kind], "optional"))
+  }
+
+  // The last one, which may come once or many times.
+  fn repeated(self, kind: Kind) -> Function {
+    self.adding(Param([kind], "repeated"))
+  }
+}

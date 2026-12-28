@@ -1,0 +1,22 @@
+/*
+  Runs the compliance suite of JMESPath Community, which has no licence that would let
+  it be copied here:
+
+    git clone https://github.com/jmespath-community/jmespath.test FOLDER
+    binx run tools/community.bx FOLDER/tests
+*/
+
+import jmespath
+import os
+import tests.suites
+
+fn main() -> ! {
+  let folder = os.args()[0]
+  for part in ["", "/jep-12"] {
+    let ran = suites.run(folder + part, jmespath.Settings(dialect: "community"))
+    for one in ran.bad {
+      print(one)
+    }
+    print("{ran.count} cases, {ran.bad.len()} wrong")
+  }
+}

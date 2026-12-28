@@ -1,0 +1,53 @@
+/*
+  What bench/go and bench/rust do too, one line for each: the work, the package, the
+  microseconds for one time.
+
+    binx run speed.bx FOLDER      with what files.py makes there
+*/
+
+import fs
+import jmespath
+import jsonvalue
+import os
+import time
+
+fn us(what: String, times: Int, work: fn() -> Int!) -> ! {
+  var best = 1.0e18
+  for _ in 0..5 {
+    let start = time.now_ns()
+    for _ in 0..times {
+      work()?
+    }
+    let took = (time.now_ns() - start).to_float() / 1_000.0 / times.to_float()
+    if took < best {
+      best = took
+    }
+  }
+  print("{what}~jmespath~{best}")
+}
+
+fn main() -> ! {
+  let dir = os.args()[0]
+  var texts: Map[String, String] = {}
+  var values: Map[String, jsonvalue.Value] = {}
+  for name in ["small", "large"] {
+    let text = fs.read("{dir}/{name}.json")
+    texts[name] = text
+    values[name] = jsonvalue.parse(text)
+  }
+  for line in fs.lines("{dir}/questions.txt") {
+    let bar = line.find("|") ?? 0
+    let name = line.slice(0, bar)
+    let question = line.slice(bar + 1, line.len())
+    let document = values[name] ?? jsonvalue.Null
+    let query = jmespath.compile(question)
+    us("{name}: {question}", name == "small" ? 5_000 : 20, fn() => query.search(document)?.len())
+  }
+
+  let long = "sort_by(orders[?paid && total > `50` && city != 'Laval'], &total)[-5:].\{id: id, total: total, first: lines[0].item\}"
+  us("read: shop.address.city", 2_000, fn() => jmespath.compile("shop.address.city")?.text.len())
+  us("read: {long}", 500, fn() => jmespath.compile(long)?.text.len())
+  let large = texts["large"] ?? ""
+  let query = jmespath.compile("orders[?city == 'Laval'].total")
+  us("from text to text: orders[?city == 'Laval'].total", 5, fn() => query.search_text(large)?.len())
+}

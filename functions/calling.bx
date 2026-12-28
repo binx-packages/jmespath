@@ -1,0 +1,443 @@
+/*
+  Runs a function of JMESPath: looks at what it got, counts the work, and gives the
+  answer.
+*/
+
+import jsonvalue
+import functions.builtin.{Builtin, Kind, params, written}
+import functions.letters.{count}
+import functions.lists.{Keys, Making, best_of, keys_of, order_of_numbers, order_of_texts}
+import functions.numbers.{NOT_WHOLE, calculated, negative, rounded, sum}
+import functions.own.{Function}
+import functions.texts.{around, backwards, found, split, trimmed}
+import searching.env.{Env, is_kind}
+
+/*
+  One call. For a function with an `&expression`, `results` has what it found in each
+  item of the list.
+*/
+type Call {
+  env: Env
+  at: Int
+  name: Builtin
+  given: List[jsonvalue.Value]
+  results: List[jsonvalue.Value]
+
+  fn wrong(self, i: Int) -> Error {
+    self.env.wrong(self.at, self.name, i, self.given[i])
+  }
+
+  // The text of argument `i`. Reading it counts.
+  fn text(self, i: Int) -> String! {
+    match self.given[i] {
+      Str(s) -> {
+        self.env.spend_text(s.len())?
+        s
+      }
+      _ -> return self.wrong(i)
+    }
+  }
+
+  fn number(self, i: Int) -> String! {
+    match self.given[i] {
+      Number(t) -> t
+      _ -> return self.wrong(i)
+    }
+  }
+
+  // A value that makes no sense here. An argument of the wrong kind counts first.
+  fn senseless(self, i: Int, wants: String) -> Error {
+    let takes = params(self.name)
+    for k in 0..self.given.len() {
+      if not any_kind(takes[k].kinds, self.given[k]) {
+        return self.wrong(k)
+      }
+    }
+    self.env.fail(self.at, "invalid-value", "{self.name.text()} takes {wants} as argument {i + 1}")
+  }
+
+  // A whole number, or `other` when the argument isn't there.
+  fn whole_or(self, i: Int, other: Int) -> Int! {
+    if i >= self.given.len() {
+      return other
+    }
+    let n = jsonvalue.Number(self.number(i)).as_int() ?? NOT_WHOLE
+    if n == NOT_WHOLE {
+      return self.senseless(i, "a whole number")
+    }
+    n
+  }
+
+  // The same, from 0 up.
+  fn count_or(self, i: Int, other: Int) -> Int! {
+    let n = self.whole_or(i, other)
+    if n < 0 and i < self.given.len() {
+      return self.senseless(i, "a whole number from 0 up")
+    }
+    n
+  }
+
+  fn array(self, i: Int) -> List[jsonvalue.Value]! {
+    match self.given[i] {
+      Arr(items) -> {
+        self.env.spend(items.len())?
+        items
+      }
+      _ -> return self.wrong(i)
+    }
+  }
+
+  fn fields(self, i: Int) -> jsonvalue.Fields! {
+    match self.given[i] {
+      Obj(f) -> {
+        self.env.spend(f.len())?
+        f
+      }
+      _ -> return self.wrong(i)
+    }
+  }
+
+  // The texts of argument `i`, a list of numbers or of texts.
+  fn keys(self, i: Int) -> Keys! {
+    let keys = keys_of(self.array(i))
+    if keys.bad >= 0 {
+      return self.wrong(i)
+    }
+    keys
+  }
+
+  // What the `&expression` found: all numbers, or all texts.
+  fn found_keys(self) -> Keys! {
+    let keys = keys_of(self.results)
+    if keys.bad >= 0 {
+      let first = self.results[0].kind()
+      let bad = self.results[keys.bad].kind()
+      let but = keys.bad == 0 ? "" : " after a {first}"
+      return self.env.fail(self.at, "invalid-type", "{self.name.text()} needs a number for each item, or a string for each: it found {bad}{but}")
+    }
+    keys
+  }
+}
+
+fn run(env: Env, at: Int, name: Builtin, given: List[jsonvalue.Value], results: List[jsonvalue.Value]) -> jsonvalue.Value! {
+  let c = Call(env, at, name, given, results)
+  match name {
+    Abs, Ceil, Floor, Avg, Sum, ToNumber -> numbers(c)
+    Max, Min, Sort, MaxBy, MinBy, SortBy, GroupBy -> ordering(c)
+    FromItems, Items, Keys, Merge, Values, Zip -> objects(c)
+    Contains, Length, MapOver, NotNull, Reverse, ToArray, ToText, TypeOf -> general(c)
+    _ -> texts(c)
+  }
+}
+
+private fn numbers(c: Call) -> jsonvalue.Value! {
+  match c.name {
+    Abs -> {
+      let t = c.number(0)
+      jsonvalue.Number(t.starts_with("-") ? negative(t) : t)
+    }
+    Ceil -> jsonvalue.Number(rounded(c.number(0), true))
+    Floor -> jsonvalue.Number(rounded(c.number(0), false))
+    ToNumber -> match c.given[0] {
+      Number(_) -> c.given[0]
+      Str(s) -> {
+        c.env.spend_text(s.len())?
+        jsonvalue.number(s) catch _ { jsonvalue.Null }
+      }
+      _ -> jsonvalue.Null
+    }
+    _ -> {
+      let keys = c.keys(0)
+      if keys.texts.len() > 0 and not keys.numbers {
+        return c.wrong(0)
+      }
+      if c.name == "avg" and keys.texts.len() == 0 {
+        return jsonvalue.Null
+      }
+      match total(keys.texts, c.name == "avg") {
+        some(t) -> jsonvalue.Number(t)
+        none -> return c.env.fail(c.at, "not-a-number", "{c.name.text()} of these is larger than a number can be")
+      }
+    }
+  }
+}
+
+// The sum, or the average.
+private fn total(texts: List[String], average: Bool) -> String? {
+  match sum(texts) {
+    some(t) -> average ? calculated("/", t, "{texts.len()}") : t
+    none -> none
+  }
+}
+
+private fn ordering(c: Call) -> jsonvalue.Value! {
+  let by = c.results.len() > 0 or c.name == "max_by" or c.name == "min_by" or c.name == "sort_by" or c.name == "group_by"
+  let items = c.array(0)
+  let keys = by ? c.found_keys() : c.keys(0)
+  if c.name == "group_by" {
+    return grouped(c, items, keys)
+  }
+  var bytes = 0
+  if not keys.numbers {
+    for key in keys.texts {
+      bytes += key.len()
+    }
+  }
+  if c.name == "sort" or c.name == "sort_by" {
+    // Each is compared about as often as the length has binary digits.
+    var rounds = 0
+    var n = items.len()
+    while n > 0 {
+      rounds++
+      n = n / 2
+    }
+    c.env.spend((items.len() + bytes / 16) * rounds)?
+    let places = keys.numbers ? order_of_numbers(keys.texts) : order_of_texts(keys.texts)
+    var out: List[jsonvalue.Value] = []
+    for i in places {
+      out.push(items[i])
+    }
+    return jsonvalue.Arr(out)
+  }
+  if items.len() == 0 {
+    return jsonvalue.Null
+  }
+  c.env.spend_text(bytes)?
+  items[best_of(keys.texts, keys.numbers, c.name == "max" or c.name == "max_by")]
+}
+
+// The items by their key, which must be a text. The groups come in the order of their
+// first item.
+private fn grouped(c: Call, items: List[jsonvalue.Value], keys: Keys) -> jsonvalue.Value! {
+  if keys.numbers {
+    return c.env.fail(c.at, "invalid-type", "group_by needs a string for each item, and found a number: to_string() makes one")
+  }
+  if items.len() == 0 {
+    return jsonvalue.Null
+  }
+  var made = Making()
+  var groups: List[List[jsonvalue.Value]] = []
+  for i in 0..items.len() {
+    let key = keys.texts[i]
+    c.env.spend_text(key.len())?
+    let at = made.place(key)
+    if at < 0 {
+      made.set(key, jsonvalue.Null)
+      groups.push([items[i]])
+    } else {
+      groups[at].push(items[i])
+    }
+  }
+  for i in 0..groups.len() {
+    made.vals[i] = jsonvalue.Arr(groups[i])
+  }
+  made.done()
+}
+
+private fn objects(c: Call) -> jsonvalue.Value! {
+  match c.name {
+    Keys -> jsonvalue.strings(c.fields(0)?.names)
+    Values -> jsonvalue.Arr(c.fields(0)?.vals)
+    Items -> {
+      let f = c.fields(0)
+      var out: List[jsonvalue.Value] = []
+      for i in 0..f.len() {
+        out.push(jsonvalue.Arr([jsonvalue.Str(f.names[i]), f.vals[i]]))
+      }
+      jsonvalue.Arr(out)
+    }
+    FromItems -> {
+      var made = Making()
+      for item in c.array(0) {
+        match item {
+          Arr(pair) -> {
+            let name = pair.len() == 2 ? pair[0].as_string() : none
+            match name {
+              some(text) -> made.set(text, pair[1])
+              none -> return c.env.fail(c.at, "invalid-value", "from_items needs pairs: a string and a value")
+            }
+          }
+          _ -> return c.wrong(0)
+        }
+      }
+      made.done()
+    }
+    Merge -> {
+      if c.given.len() == 1 {
+        let _ = c.fields(0)
+        return c.given[0]
+      }
+      var made = Making()
+      for k in 0..c.given.len() {
+        let f = c.fields(k)
+        for i in 0..f.len() {
+          made.set(f.names[i], f.vals[i])
+        }
+      }
+      made.done()
+    }
+    _ -> {
+      var lists: List[List[jsonvalue.Value]] = []
+      var least = -1
+      for k in 0..c.given.len() {
+        let items = c.array(k)
+        least = least < 0 or items.len() < least ? items.len() : least
+        lists.push(items)
+      }
+      var out: List[jsonvalue.Value] = []
+      for i in 0..least {
+        var row: List[jsonvalue.Value] = []
+        for items in lists {
+          row.push(items[i])
+        }
+        out.push(jsonvalue.Arr(row))
+      }
+      jsonvalue.Arr(out)
+    }
+  }
+}
+
+private fn general(c: Call) -> jsonvalue.Value! {
+  match c.name {
+    Contains -> match c.given[0] {
+      Str(s) -> match c.given[1] {
+        Str(part) -> {
+          c.env.spend_text(s.len())?
+          jsonvalue.Bool(s.contains(part))
+        }
+        _ -> jsonvalue.Bool(false)
+      }
+      _ -> {
+        for item in c.array(0) {
+          if c.env.same(item, c.given[1]) {
+            return jsonvalue.Bool(true)
+          }
+        }
+        jsonvalue.Bool(false)
+      }
+    }
+    Length -> match c.given[0] {
+      Str(s) -> {
+        c.env.spend_text(s.len())?
+        jsonvalue.int(count(s))
+      }
+      Arr(items) -> jsonvalue.int(items.len())
+      Obj(f) -> jsonvalue.int(f.len())
+      _ -> return c.wrong(0)
+    }
+    MapOver -> {
+      let _ = c.array(1)
+      jsonvalue.Arr(c.results)
+    }
+    NotNull -> {
+      for value in c.given {
+        if not value.is_null() {
+          return value
+        }
+      }
+      jsonvalue.Null
+    }
+    Reverse -> match c.given[0] {
+      Str(s) -> {
+        c.env.spend_text(s.len())?
+        jsonvalue.Str(backwards(s))
+      }
+      _ -> {
+        var items = c.array(0)
+        items.reverse()
+        jsonvalue.Arr(items)
+      }
+    }
+    ToArray -> c.given[0].is_array() ? c.given[0] : jsonvalue.Arr([c.given[0]])
+    ToText -> match c.given[0] {
+      Str(_) -> c.given[0]
+      _ -> {
+        c.env.measure(c.given[0])?
+        jsonvalue.Str(c.given[0].encode())
+      }
+    }
+    _ -> jsonvalue.Str(c.given[0].kind())
+  }
+}
+
+private fn texts(c: Call) -> jsonvalue.Value! {
+  match c.name {
+    StartsWith -> jsonvalue.Bool(c.text(0)?.starts_with(c.text(1)))
+    EndsWith -> jsonvalue.Bool(c.text(0)?.ends_with(c.text(1)))
+    Lower -> jsonvalue.Str(c.text(0)?.lower())
+    Upper -> jsonvalue.Str(c.text(0)?.upper())
+    Join -> {
+      let by = c.text(0)
+      let keys = c.keys(1)
+      if keys.numbers {
+        return c.wrong(1)
+      }
+      join(c, keys.texts, by)
+    }
+    FindFirst, FindLast -> {
+      let s = c.text(0)
+      let from = c.whole_or(2, 0)
+      let to = c.whole_or(3, s.len())
+      match found(s, c.text(1), from, to, c.name == "find_last") {
+        some(at) -> jsonvalue.int(at)
+        none -> jsonvalue.Null
+      }
+    }
+    PadLeft, PadRight -> {
+      let s = c.text(0)
+      let width = c.count_or(1, 0)
+      let fill = c.given.len() > 2 ? c.text(2) : " "
+      if count(fill) != 1 {
+        return c.senseless(2, "one character")
+      }
+      let missing = width - count(s)
+      if missing <= 0 {
+        return c.given[0]
+      }
+      c.env.spend_text(missing)?
+      let more = fill.repeat(missing)
+      jsonvalue.Str(c.name == "pad_left" ? more + s : s + more)
+    }
+    Replace -> {
+      let parts = around(c.text(0), c.text(1), c.count_or(3, -1))
+      join(c, parts, c.text(2))
+    }
+    Split -> jsonvalue.strings(split(c.text(0), c.text(1), c.count_or(2, -1)))
+    _ -> {
+      let chars = c.given.len() > 1 ? c.text(1) : ""
+      jsonvalue.Str(trimmed(c.text(0), chars, c.name != "trim_right", c.name != "trim_left"))
+    }
+  }
+}
+
+// The parts with `by` between them. How long that gets counts before it's made.
+private fn join(c: Call, parts: List[String], by: String) -> jsonvalue.Value! {
+  var bytes = by.len() * parts.len()
+  for part in parts {
+    bytes += part.len()
+  }
+  c.env.spend_text(bytes)?
+  jsonvalue.Str(parts.join(by))
+}
+
+// ================================================================ functions of the program
+
+// Whether it got what it takes.
+fn accept(env: Env, at: Int, f: Function, given: List[jsonvalue.Value], works: List[Int]) -> ! {
+  for i in 0..given.len() {
+    env.spend(given[i].len())?
+    let param = f.params[i < f.params.len() ? i : f.params.len() - 1]
+    if works[i] == 0 and not any_kind(param.kinds, given[i]) {
+      return env.refused(at, written(f.name, f.params), param.kinds, i, given[i])
+    }
+  }
+}
+
+private fn any_kind(kinds: List[Kind], value: jsonvalue.Value) -> Bool {
+  for kind in kinds {
+    if is_kind(kind, value) {
+      return true
+    }
+  }
+  false
+}

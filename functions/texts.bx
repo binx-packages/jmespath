@@ -1,0 +1,126 @@
+/*
+  The functions for texts.
+*/
+
+import functions.letters.{before, byte_of, characters, count, size_of}
+
+// ================================================================ finding
+
+// The character where `part` starts in the slice [from:to] of `s`, the first time or
+// the last one. A place below 0 counts from the end.
+fn found(s: String, part: String, from: Int, to: Int, last: Bool) -> Int? {
+  if s == "" or part == "" {
+    return none
+  }
+  let n = count(s)
+  let a = inside(from, n)
+  let b = inside(to, n)
+  if b <= a {
+    return none
+  }
+  let start = byte_of(s, a)
+  let area = s.slice(start, byte_of(s, b))
+  let at = last ? last_place(area, part) : area.find(part) ?? -1
+  at < 0 ? none : a + count(area.slice(0, at))
+}
+
+private fn inside(place: Int, n: Int) -> Int {
+  let at = place < 0 ? place + n : place
+  at < 0 ? 0 : at > n ? n : at
+}
+
+// The last place of `part`, or -1: the first one of the reverse, from the reverse.
+private fn last_place(s: String, part: String) -> Int {
+  match backwards(s).find(backwards(part)) {
+    some(at) -> s.len() - at - part.len()
+    none -> -1
+  }
+}
+
+// ================================================================ changing
+
+// The characters the other way around.
+fn backwards(s: String) -> String {
+  let bytes = s.to_bytes()
+  var out: List[Byte] = []
+  var end = s.len()
+  while end > 0 {
+    let start = before(s, end)
+    if end - start == 1 {
+      out.push(s.byte(start))
+    } else {
+      out.append(bytes.slice(start, end))
+    }
+    end = start
+  }
+  out.to_bytes().to_string_lossy()
+}
+
+// The parts between `by`, split `most` times at most (-1: each time).
+fn split(s: String, by: String, most: Int) -> List[String] {
+  if s == "" {
+    return []
+  }
+  if most == 0 {
+    return [s]
+  }
+  if by == "" {
+    return characters(s, most + 1)
+  }
+  let all = s.split(by)
+  if most < 0 or all.len() <= most + 1 {
+    return all
+  }
+  var out = all.slice(0, most)
+  out.push(all.slice(most, all.len()).join(by))
+  out
+}
+
+// The parts that `new` goes between, to replace `old` in `s`, `most` times at most.
+fn around(s: String, old: String, most: Int) -> List[String] {
+  if old != "" {
+    return s == "" ? [""] : split(s, old, most)
+  }
+
+  // Nothing is before the first character, between all of them, and after the last.
+  var out = [""]
+  let rest = most < 0 ? characters(s, -1) : characters(s, most)
+  if most == 0 {
+    return [s]
+  }
+  out.append(rest)
+  if most < 0 or most > count(s) {
+    out.push("")
+  }
+  out
+}
+
+// ================================================================ trimming
+
+let SPACES = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+
+// Without the characters of `chars` at the start, at the end or both. "" is for all
+// the white space of Unicode.
+fn trimmed(s: String, chars: String, start: Bool, end: Bool) -> String {
+  var set: Map[String, Bool] = {}
+  for one in characters(chars == "" ? SPACES : chars, -1) {
+    set[one] = true
+  }
+  var from = 0
+  var to = s.len()
+  while start and from < to {
+    let next = from + size_of(s.byte(from))
+    if not set.has(s.slice(from, next)) {
+      break
+    }
+    from = next
+  }
+  while end and to > from {
+    let one = before(s, to)
+    if not set.has(s.slice(one, to)) {
+      break
+    }
+    to = one
+  }
+  s.slice(from, to)
+}

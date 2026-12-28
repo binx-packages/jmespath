@@ -1,0 +1,167 @@
+/*
+  Calls of functions: which one it is, and whether it gets what it takes.
+*/
+
+import expressions.building.{Built, side}
+import expressions.node.{Node}
+import expressions.parser.{Reader, Scope, expression}
+import expressions.problem.{problem}
+import expressions.token
+import functions.builtin.{Builtin, Param, is_official, params, written}
+
+// `name(first, &second)`: `at` is the token of the name.
+fn call(r: Reader, at: Int, scope: Scope, deep: Int) -> Built! {
+  var given: List[Built] = []
+  var nodes: List[Node] = []
+  var works: List[Int] = []
+  var refs: List[Bool] = []
+  var next = at + 2
+  if r.mark(next) == token.Close {
+    next++
+  } else {
+    while true {
+      let ref = r.mark(next) == token.Ampersand
+      let one = expression(r, ref ? next + 1 : next, 0, scope, deep)
+      given.push(one)
+      nodes.push(one.node)
+      works.push(ref ? one.size : 0)
+      refs.push(ref)
+      next = one.next + 1
+      if r.mark(one.next) == token.Close {
+        break
+      }
+      if r.mark(one.next) != token.Comma {
+        return r.wrong(one.next, "expected ',' or ')' here, {r.found(one.next)}")
+      }
+    }
+  }
+
+  let name = r.tokens[at].text
+  let byte = r.byte(at)
+  let own = own_place(r, name)
+  if own >= 0 {
+    check(r, at, name, r.how.functions[own].params, refs)?
+    return measured(side(node.CallOwn(byte, own, nodes, works), next, given, 0), given, refs)
+  }
+  let builtin = known(r, at, name)
+  check(r, at, name, params(builtin), refs)?
+  let out = side(node.Call(byte, builtin, nodes, works), next, given, 0)
+  match builtin {
+    Abs, Avg, Ceil, Contains, EndsWith, FindFirst, FindLast, Floor, Join, Length -> out.scalar()
+    Lower, PadLeft, PadRight, Replace, StartsWith, Sum, ToNumber, ToText -> out.scalar()
+    Trim, TrimLeft, TrimRight, TypeOf, Upper -> out.scalar()
+    _ -> measured(out, given, refs)
+  }
+}
+
+// The lists that a function makes can be two levels deeper than what it got, and an
+// `&expression` runs for each item.
+private fn measured(out: Built, given: List[Built], refs: List[Bool]) -> Built {
+  var call = out
+  call.nest = 2
+  call.grow = 1.0
+  for i in 0..given.len() {
+    call.nest += given[i].nest
+    call.grow = call.grow * (given[i].grow + 1.0)
+    if (refs[i] and given[i].outside) or call.grow > 1.0e200 {
+      call.grow = 1.0e200
+    }
+  }
+  call
+}
+
+private fn own_place(r: Reader, name: String) -> Int {
+  for i in 0..r.how.functions.len() {
+    if r.how.functions[i].name == name {
+      return i
+    }
+  }
+  -1
+}
+
+private fn known(r: Reader, at: Int, name: String) -> Builtin! {
+  let builtin = Builtin.from(name) catch _ {
+    return problem(r.text, r.byte(at), "unknown-function", "there is no function `{name}`{closest(r, name)}")
+  }
+  if r.how.without.contains(builtin) {
+    return problem(r.text, r.byte(at), "unknown-function", "the function `{name}` isn't allowed here")
+  }
+  if r.how.dialect == "official" and not is_official(builtin) {
+    return problem(r.text, r.byte(at), "unknown-function", "`{name}` is a function of JMESPath Community, which the dialect `official` doesn't have")
+  }
+  builtin
+}
+
+private fn check(r: Reader, at: Int, name: String, takes: List[Param], refs: List[Bool]) -> ! {
+  var least = 0
+  var most = takes.len()
+  for p in takes {
+    match p.need {
+      Once -> least++
+      Optional -> {}
+      Repeated -> {
+        least++
+        most = refs.len()
+      }
+    }
+  }
+  if refs.len() < least or refs.len() > most {
+    return problem(r.text, r.byte(at), "invalid-arity", "{written(name, takes)} got {refs.len()} arguments")
+  }
+  for i in 0..refs.len() {
+    let kinds = takes[i < takes.len() ? i : takes.len() - 1].kinds
+    let wants = kinds.contains("expression")
+    if wants and not refs[i] {
+      return problem(r.text, r.byte(at), "invalid-type", "{written(name, takes)} takes an expression as argument {i + 1}: put a `&` before it")
+    }
+    if refs[i] and not wants {
+      return problem(r.text, r.byte(at), "invalid-type", "{written(name, takes)} takes a value as argument {i + 1}, without `&`")
+    }
+  }
+}
+
+// ================================================================ did you mean
+
+private fn closest(r: Reader, name: String) -> String {
+  if name.len() > 24 {
+    return ""
+  }
+  var best = ""
+  var least = 3
+  for builtin in Builtin.all() {
+    let steps = changes(name, builtin.text())
+    if steps < least {
+      least = steps
+      best = builtin.text()
+    }
+  }
+  for own in r.how.functions {
+    let steps = own.name.len() > 24 ? 99 : changes(name, own.name)
+    if steps < least {
+      least = steps
+      best = own.name
+    }
+  }
+  best == "" ? "" : ": did you mean `{best}`?"
+}
+
+// How many letters to change, add or take away to get from one to the other.
+private fn changes(a: String, b: String) -> Int {
+  var row: List[Int] = []
+  for j in 0..b.len() + 1 {
+    row.push(j)
+  }
+  for i in 0..a.len() {
+    var corner = row[0]
+    row[0] = i + 1
+    for j in 0..b.len() {
+      let above = row[j + 1]
+      var best = corner + (a.byte(i) == b.byte(j) ? 0 : 1)
+      best = above + 1 < best ? above + 1 : best
+      best = row[j] + 1 < best ? row[j] + 1 : best
+      row[j + 1] = best
+      corner = above
+    }
+  }
+  row[b.len()]
+}

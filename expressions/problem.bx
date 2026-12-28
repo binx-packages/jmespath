@@ -1,0 +1,72 @@
+/*
+  What went wrong, and where in the expression.
+*/
+
+// Why an expression can't be read, or can't be answered. The texts are those of the
+// JMESPath specification, and `limit`.
+enum Reason {
+  // It isn't written as it should
+  Syntax = "syntax"
+  UnknownFunction = "unknown-function"
+  Arity = "invalid-arity"
+  UndefinedVariable = "undefined-variable"
+
+  // A function got something that it doesn't take
+  WrongType = "invalid-type"
+  WrongValue = "invalid-value"
+
+  // Divided by zero, or larger than a number can be
+  NotANumber = "not-a-number"
+
+  // More than the settings allow
+  Limit = "limit"
+}
+
+type Place {
+  line: Int
+  column: Int
+}
+
+// The line and the column of a byte, both from 1. Columns count characters.
+fn place_of(text: String, offset: Int) -> Place {
+  var line = 1
+  var column = 1
+  let end = offset < text.len() ? offset : text.len()
+  for i in 0..end {
+    let c = text.byte(i)
+    if c == 10 {
+      line++
+      column = 1
+    } else if c < 128 or c >= 192 {
+      column++
+    }
+  }
+  Place(line, column)
+}
+
+// An `Invalid` whose message starts with the place.
+fn problem(text: String, at: Int, reason: Reason, message: String) -> Error {
+  let place = place_of(text, at)
+  let spot = place.line == 1 ? "column {place.column}" : "line {place.line}, column {place.column}"
+  Invalid(
+    "{spot}: {message}",
+    {
+      "reason": reason.text(),
+      "problem": message,
+      "offset": "{at}",
+      "line": "{place.line}",
+      "column": "{place.column}"
+    }
+  )
+}
+
+// The line of the expression with the mistake, and under it a mark and what's wrong.
+fn point(text: String, e: Error) -> String {
+  let offset = (e.fields["offset"] ?? "").to_int() ?? -1
+  if offset < 0 or offset > text.len() {
+    return e.message
+  }
+  let place = place_of(text, offset)
+  let line = text.split("\n")[place.line - 1]
+  "{line}\n{" ".repeat(place.column - 1)}^ {e.fields["problem"] ?? e.message}"
+}

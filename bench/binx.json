@@ -1,0 +1,7 @@
+{
+  "name": "jmespath_bench",
+  "dependencies": {
+    "jmespath": "..",
+    "jsonvalue": "github.com/binx-packages/jsonvalue@0.1.0"
+  }
+}

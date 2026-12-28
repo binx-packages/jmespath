@@ -1,0 +1,587 @@
+/*
+  From tokens to a tree. Each part gives what it built and the token after it. An
+  operator goes on as long as it binds more than the one before ("Pratt parsing", as
+  the libraries of the other languages do it, so that all read an expression alike).
+*/
+
+import jsonvalue
+import expressions.building.{Built, calmly, choice, inside, leaf, side, then}
+import expressions.calls.{call}
+import expressions.node.{Calculation, Comparison, Node, Slice, UNSAID}
+import expressions.problem.{problem}
+import expressions.settings.{Settings}
+import expressions.token.{Mark, Token, tokens}
+
+type Reader {
+  text: String
+  tokens: List[Token]
+  how: Settings
+
+  fn mark(self, at: Int) -> Mark {
+    self.tokens[at].mark
+  }
+
+  // The byte where a token starts.
+  fn byte(self, at: Int) -> Int {
+    self.tokens[at].at
+  }
+
+  fn wrong(self, at: Int, message: String) -> Error {
+    problem(self.text, self.byte(at), "syntax", message)
+  }
+
+  // What stands there, for messages.
+  fn found(self, at: Int) -> String {
+    let it = self.tokens[at]
+    match it.mark {
+      End -> "the expression ends"
+      _ -> "found {self.text.slice(it.at, it.to)}"
+    }
+  }
+
+  fn expect(self, at: Int, mark: Mark) -> ! {
+    if self.mark(at) != mark {
+      return self.wrong(at, "expected {mark} here, {self.found(at)}")
+    }
+  }
+
+  // Stops at what jmespath.org doesn't have, in the dialect that has nothing else.
+  fn addition(self, at: Int, what: String) -> ! {
+    if self.how.dialect == "official" {
+      return self.wrong(at, "{what} is an addition of JMESPath Community, which the dialect `official` doesn't have")
+    }
+  }
+
+  fn too_deep(self, at: Int) -> Error {
+    problem(self.text, self.byte(at), "limit", "this goes deeper than {self.how.depth} levels (the setting `depth`)")
+  }
+}
+
+/*
+  The names that `let` gave around here. The last one with a name counts.
+*/
+type Scope {
+  places: Map[String, Int] = {}
+  count: Int = 0
+
+  var fn add(self, name: String) {
+    self.places[name] = self.count
+    self.count++
+  }
+}
+
+fn read(text: String, how: Settings) -> Built! {
+  if text.len() > how.length {
+    return problem(text, how.length, "limit", "the expression is longer than {how.length} bytes (the setting `length`)")
+  }
+  let r = Reader(text, tokens(text, how.dialect == "community"), how)
+  let all = expression(r, 0, 0, Scope(), 0)
+  if r.mark(all.next) != token.End {
+    return r.wrong(all.next, "expected an operator or the end here, {r.found(all.next)}{hint(r, all.next)}")
+  }
+  all
+}
+
+// What somebody may have meant.
+private fn hint(r: Reader, at: Int) -> String {
+  match r.mark(at) {
+    Assign -> ": `==` compares"
+    OpenObject -> ": `.\{` takes fields"
+    Digits -> ": a number goes in backticks"
+    _ -> ""
+  }
+}
+
+// ================================================================ how much each binds
+
+let PIPE = 1
+let CHOICE = 2
+let OR = 3
+let AND = 4
+let COMPARE = 6
+let ADD = 7
+let MULTIPLY = 8
+let FLATTEN = 9
+
+// What binds less than this ends a projection.
+let PROJECTION = 10
+let STAR = 20
+let FILTER = 21
+let DOT = 40
+let NOT = 45
+let BRACKET = 55
+
+private fn power_of(mark: Mark) -> Int {
+  match mark {
+    Bar -> PIPE
+    Question -> CHOICE
+    Or -> OR
+    And -> AND
+    Eq, Ne, Lt, Le, Gt, Ge -> COMPARE
+    PlusSign, MinusSign -> ADD
+    Star, Cross, Slash, Slashes, Percent -> MULTIPLY
+    Flatten -> FLATTEN
+    Where -> FILTER
+    Dot -> DOT
+    OpenList -> BRACKET
+    _ -> 0
+  }
+}
+
+// ================================================================ expressions
+
+// Reads on until something binds less than `power`, or as much.
+fn expression(r: Reader, at: Int, power: Int, scope: Scope, deep: Int) -> Built! {
+  if deep > r.how.depth {
+    return r.too_deep(at)
+  }
+  var left = start(r, at, scope, deep + 1)
+  while power < power_of(r.mark(left.next)) {
+    let sign = left.next
+    left = after(r, left, scope, deep + 1)
+    if left.deep > r.how.depth or left.nest > r.how.depth {
+      return r.too_deep(sign)
+    }
+  }
+  left
+}
+
+// What an expression starts with.
+private fn start(r: Reader, at: Int, scope: Scope, deep: Int) -> Built! {
+  let it = r.tokens[at]
+  match it.mark {
+    Name -> {
+      if r.mark(at + 1) == token.Open {
+        return call(r, at, scope, deep)
+      }
+      if it.text == "let" and r.mark(at + 1) == token.Var {
+        return let_in(r, at + 1, scope, deep)
+      }
+      leaf(node.Path([it.text]), at + 1)
+    }
+    Quoted -> {
+      if r.mark(at + 1) == token.Open {
+        return r.wrong(at, "the name of a function has no quotes")
+      }
+      leaf(node.Path([it.text]), at + 1)
+    }
+    At -> leaf(node.Current, at + 1)
+    Raw -> literal(jsonvalue.string(it.text), at + 1, it.text.len())
+    Json -> json(r, at)
+    Dollar -> {
+      r.addition(at, "`$`")?
+      var root = leaf(node.Root, at + 1)
+      root.outside = true
+      root
+    }
+    Var -> variable(r, at, scope)
+    Star -> values_of(r, leaf(node.Current, at), at + 1, STAR, scope, deep)
+    OpenList -> in_brackets(r, at, scope, deep)
+    Where -> filter(r, leaf(node.Current, at), at, scope, deep)
+    Flatten -> flatten(r, leaf(node.Current, at), at, scope, deep)
+    OpenObject -> members(r, at + 1, scope, deep)
+    Open -> {
+      var inner = expression(r, at + 1, 0, scope, deep)
+      r.expect(inner.next, token.Close)
+      inner.next++
+      inner
+    }
+    Bang -> {
+      let of = expression(r, at + 1, NOT, scope, deep)
+      calmly(side(node.Not(of.node), of.next, [of], 0).scalar(), [of])
+    }
+    MinusSign -> {
+      r.addition(at, "arithmetic")?
+      let of = expression(r, at + 1, ADD, scope, deep)
+      side(node.Negative(of.node), of.next, [of], 0).scalar()
+    }
+    PlusSign -> {
+      r.addition(at, "arithmetic")?
+      let of = expression(r, at + 1, ADD, scope, deep)
+      side(node.Positive(of.node), of.next, [of], 0).scalar()
+    }
+    Ampersand -> return r.wrong(at, "`&` only goes before an argument of a function, as in sort_by(@, &name)")
+    Digits -> return r.wrong(at, "a number goes in backticks: `{it.text}`")
+    End -> return r.wrong(at, at == 0 ? "the expression is empty" : "the expression ends too early")
+    _ -> return r.wrong(at, "expected a name or a value here, {r.found(at)}")
+  }
+}
+
+// What goes on after `left`.
+private fn after(r: Reader, left: Built, scope: Scope, deep: Int) -> Built! {
+  let at = left.next
+  match r.mark(at) {
+    Bar -> pipe(r, left, scope, deep)
+    Or -> any_of(r, left, scope, deep)
+    And -> all_of(r, left, scope, deep)
+    Question -> choose(r, left, scope, deep)
+    Eq -> compare(r, left, "==", scope, deep)
+    Ne -> compare(r, left, "!=", scope, deep)
+    Lt -> compare(r, left, "<", scope, deep)
+    Le -> compare(r, left, "<=", scope, deep)
+    Gt -> compare(r, left, ">", scope, deep)
+    Ge -> compare(r, left, ">=", scope, deep)
+    PlusSign -> calculate(r, left, "+", ADD, scope, deep)
+    MinusSign -> calculate(r, left, "-", ADD, scope, deep)
+    Star, Cross -> calculate(r, left, "*", MULTIPLY, scope, deep)
+    Slash -> calculate(r, left, "/", MULTIPLY, scope, deep)
+    Slashes -> calculate(r, left, "//", MULTIPLY, scope, deep)
+    Percent -> calculate(r, left, "%", MULTIPLY, scope, deep)
+    Flatten -> flatten(r, left, at, scope, deep)
+    Where -> filter(r, left, at, scope, deep)
+    OpenList -> bracket(r, left, at, scope, deep)
+    _ -> dot(r, left, scope, deep)
+  }
+}
+
+// ================================================================ values
+
+private fn literal(value: jsonvalue.Value, next: Int, size: Int) -> Built {
+  var out = leaf(node.Literal(value), next)
+  out.grow = 1.0 + (size / 64).to_float()
+  out
+}
+
+private fn json(r: Reader, at: Int) -> Built! {
+  let text = r.tokens[at].text
+  let value = jsonvalue.parse_with(text, jsonvalue.Options(max_depth: r.how.depth)) catch e {
+    let tip = jsonvalue.valid("\"{text.trim()}\"") ? ". A text goes in single quotes: '{text.trim()}'" : ""
+    return r.wrong(at, "what is in the backticks isn't JSON: {e.message}{tip}")
+  }
+  var out = literal(value, at + 1, text.len())
+  out.nest = depth_of(text)
+  out
+}
+
+// How deep the brackets of a JSON text go.
+private fn depth_of(text: String) -> Int {
+  var deep = 0
+  var most = 0
+  var in_text = false
+  var i = 0
+  while i < text.len() {
+    let c = text.byte(i)
+    if c == 34 {
+      in_text = not in_text
+    } else if in_text {
+      i += c == 92 ? 1 : 0
+    } else if c == 91 or c == 123 {
+      deep++
+      most = deep > most ? deep : most
+    } else if c == 93 or c == 125 {
+      deep--
+    }
+    i++
+  }
+  most
+}
+
+private fn variable(r: Reader, at: Int, scope: Scope) -> Built! {
+  let name = r.tokens[at].text
+  r.addition(at, "`let`")?
+  match scope.places[name] {
+    some(place) -> {
+      var out = leaf(node.Variable(place), at + 1)
+      out.outside = true
+      out
+    }
+    none -> return problem(r.text, r.byte(at), "undefined-variable", "there is no ${name} here: `let ${name} = ... in` makes one")
+  }
+}
+
+private fn let_in(r: Reader, from: Int, scope: Scope, deep: Int) -> Built! {
+  r.addition(from - 1, "`let`")?
+  var names: List[String] = []
+  var values: List[Built] = []
+  var nodes: List[Node] = []
+  var at = from
+  while true {
+    r.expect(at, token.Var)
+    r.expect(at + 1, token.Assign)
+    names.push(r.tokens[at].text)
+    let value = expression(r, at + 2, 0, scope, deep)
+    values.push(value)
+    nodes.push(value.node)
+    at = value.next + 1
+    if r.mark(value.next) != token.Comma {
+      break
+    }
+  }
+  if r.mark(at - 1) != token.Name or r.tokens[at - 1].text != "in" {
+    return r.wrong(at - 1, "expected ',' or `in` here, {r.found(at - 1)}")
+  }
+  var inner = scope
+  for name in names {
+    inner.add(name)
+  }
+  let body = expression(r, at, 0, inner, deep)
+  var out = then(node.Let(nodes, body.node), body.next, side(node.Current, at, values, 0), body)
+
+  // Each time it runs, it copies the variables that there are.
+  out.size += inner.count
+  out
+}
+
+// ================================================================ brackets
+
+// `[` where an expression starts: `[0]`, `[1:3]` and `[*]` of what is there, or a list.
+private fn in_brackets(r: Reader, at: Int, scope: Scope, deep: Int) -> Built! {
+  match r.mark(at + 1) {
+    Digits, Colon -> bracket(r, leaf(node.Current, at), at, scope, deep)
+    Star -> r.mark(at + 2) == token.CloseList ? bracket(r, leaf(node.Current, at), at, scope, deep) : items(r, at + 1, scope, deep)
+    _ -> items(r, at + 1, scope, deep)
+  }
+}
+
+// `left[0]`, `left[1:3]` and `left[*]`
+private fn bracket(r: Reader, left: Built, at: Int, scope: Scope, deep: Int) -> Built! {
+  match r.mark(at + 1) {
+    Star -> {
+      r.expect(at + 2, token.CloseList)
+      let each = projected(r, at + 3, STAR, scope, deep)
+      inside(node.Each(left.node, each.node, each.size), left, each)
+    }
+    Digits -> {
+      if r.mark(at + 2) != token.CloseList {
+        return between(r, left, at, scope, deep)
+      }
+      let place = leaf(node.Index(whole(r, at + 1)), at + 3)
+      match left.node {
+        Current -> place
+        _ -> then(node.Then(left.node, place.node), place.next, left, place)
+      }
+    }
+    Colon -> between(r, left, at, scope, deep)
+    _ -> return r.wrong(at + 1, "expected a number, a slice or '*' here, {r.found(at + 1)}")
+  }
+}
+
+private fn whole(r: Reader, at: Int) -> Int! {
+  match r.tokens[at].text.to_int() {
+    some(n) -> n > UNSAID ? n : UNSAID + 1
+    none -> return r.wrong(at, "this number is too large")
+  }
+}
+
+// `left[from:to:step]`
+private fn between(r: Reader, left: Built, at: Int, scope: Scope, deep: Int) -> Built! {
+  var parts = [UNSAID, UNSAID, UNSAID]
+  var k = 0
+  var i = at + 1
+  while r.mark(i) != token.CloseList {
+    if r.mark(i) == token.Colon and k < 2 {
+      k++
+    } else if r.mark(i) == token.Digits and parts[k] == UNSAID {
+      parts[k] = whole(r, i)
+    } else {
+      return r.wrong(i, "a slice is [start:stop:step], {r.found(i)}")
+    }
+    i++
+  }
+  let step = parts[2] == UNSAID ? 1 : parts[2]
+  if step == 0 {
+    return problem(r.text, r.byte(i - 1), "invalid-value", "the step of a slice can't be 0")
+  }
+  let each = projected(r, i + 1, STAR, scope, deep)
+  inside(node.EachBetween(left.node, Slice(parts[0], parts[1], step), each.node, each.size), left, each)
+}
+
+private fn flatten(r: Reader, left: Built, at: Int, scope: Scope, deep: Int) -> Built! {
+  let each = projected(r, at + 1, FLATTEN, scope, deep)
+  inside(node.EachInside(left.node, each.node, each.size), left, each)
+}
+
+private fn filter(r: Reader, left: Built, at: Int, scope: Scope, deep: Int) -> Built! {
+  let keep = expression(r, at + 1, 0, scope, deep)
+  r.expect(keep.next, token.CloseList)
+  let next = keep.next + 1
+  let each = r.mark(next) == token.Flatten ? leaf(node.Current, next) : projected(r, next, FILTER, scope, deep)
+  var out = inside(node.EachWhere(left.node, keep.node, each.node, keep.size + each.size, keep.calm), left, each)
+  out.size += keep.size
+  out.deep = keep.deep >= out.deep ? keep.deep + 1 : out.deep
+  out
+}
+
+private fn values_of(r: Reader, left: Built, next: Int, power: Int, scope: Scope, deep: Int) -> Built! {
+  let each = projected(r, next, power, scope, deep)
+  inside(node.EachValue(left.node, each.node, each.size), left, each)
+}
+
+// What is done with each item of a projection: all that binds more.
+private fn projected(r: Reader, at: Int, power: Int, scope: Scope, deep: Int) -> Built! {
+  if power_of(r.mark(at)) < PROJECTION {
+    return leaf(node.Current, at)
+  }
+  if r.mark(at) == token.Dot {
+    return after_dot(r, at + 1, power, scope, deep)
+  }
+  expression(r, at, power, scope, deep)
+}
+
+// ================================================================ steps
+
+private fn after_dot(r: Reader, at: Int, power: Int, scope: Scope, deep: Int) -> Built! {
+  match r.mark(at) {
+    Name, Quoted, Star -> {
+      if r.mark(at) == token.Name and r.tokens[at].text == "let" and r.mark(at + 1) == token.Var {
+        return r.wrong(at, "`let` can't follow a '.': `|` goes on with it")
+      }
+      expression(r, at, power, scope, deep)
+    }
+    OpenList -> items(r, at + 1, scope, deep)
+    OpenObject -> members(r, at + 1, scope, deep)
+    _ -> return r.wrong(at, "expected a name, '*', '[' or '\{' after the '.', {r.found(at)}")
+  }
+}
+
+// Whether `.name` stands there, and isn't a function.
+private fn is_step(r: Reader, at: Int) -> Bool {
+  if r.mark(at) != token.Dot {
+    return false
+  }
+  let mark = r.mark(at + 1)
+  (mark == token.Name or mark == token.Quoted) and r.mark(at + 2) != token.Open
+}
+
+private fn dot(r: Reader, left: Built, scope: Scope, deep: Int) -> Built! {
+  let at = left.next
+  if is_step(r, at) {
+    var names = match left.node {
+      Path(names) -> names
+      _ -> []
+    }
+    let alone = names.len() == 0
+    var next = at
+    while is_step(r, next) {
+      names.push(r.tokens[next + 1].text)
+      next += 2
+    }
+    let path = leaf(node.Path(names), next)
+    if alone {
+      return then(node.Then(left.node, path.node), next, left, path)
+    }
+    return path
+  }
+  if r.mark(at + 1) == token.Star {
+    return values_of(r, left, at + 2, DOT, scope, deep)
+  }
+  let right = after_dot(r, at + 1, DOT, scope, deep)
+  then(node.Then(left.node, right.node), right.next, left, right)
+}
+
+// `a | b | c`
+private fn pipe(r: Reader, left: Built, scope: Scope, deep: Int) -> Built! {
+  var all = left
+  var nodes = [left.node]
+  while r.mark(all.next) == token.Bar {
+    let step = expression(r, all.next + 1, PIPE, scope, deep)
+    nodes.push(step.node)
+    let was = all.deep
+    all = then(node.Current, step.next, all, step)
+    all.deep = was > step.deep ? was : step.deep
+    if all.nest > r.how.depth {
+      return r.too_deep(step.next)
+    }
+  }
+  all.node = node.Pipe(nodes)
+  all.deep++
+  all
+}
+
+// ================================================================ lists and objects
+
+private fn items(r: Reader, from: Int, scope: Scope, deep: Int) -> Built! {
+  var all: List[Built] = []
+  var nodes: List[Node] = []
+  var at = from
+  while true {
+    let item = expression(r, at, 0, scope, deep)
+    all.push(item)
+    nodes.push(item.node)
+    at = item.next + 1
+    if r.mark(item.next) == token.CloseList {
+      break
+    }
+    if r.mark(item.next) != token.Comma {
+      return r.wrong(item.next, "expected ',' or ']' here, {r.found(item.next)}{hint(r, item.next)}")
+    }
+  }
+  side(node.Items(nodes), at, all, 1)
+}
+
+private fn members(r: Reader, from: Int, scope: Scope, deep: Int) -> Built! {
+  var all: List[Built] = []
+  var names: List[String] = []
+  var nodes: List[Node] = []
+  var at = from
+  var long = 0
+  while true {
+    if r.mark(at) != token.Name and r.mark(at) != token.Quoted {
+      return r.wrong(at, "expected the name of a field here, {r.found(at)}")
+    }
+    names.push(r.tokens[at].text)
+    long += r.tokens[at].text.len()
+    r.expect(at + 1, token.Colon)
+    let item = expression(r, at + 2, 0, scope, deep)
+    all.push(item)
+    nodes.push(item.node)
+    at = item.next + 1
+    if r.mark(item.next) == token.CloseObject {
+      break
+    }
+    if r.mark(item.next) != token.Comma {
+      return r.wrong(item.next, "expected ',' or '}' here, {r.found(item.next)}{hint(r, item.next)}")
+    }
+  }
+  var out = side(node.Members(names, nodes), at, all, 1)
+  out.grow += (long / 64).to_float()
+  out
+}
+
+// ================================================================ operators
+
+private fn any_of(r: Reader, left: Built, scope: Scope, deep: Int) -> Built! {
+  var all = [left]
+  var nodes = [left.node]
+  var next = left.next
+  while r.mark(next) == token.Or {
+    let item = expression(r, next + 1, OR, scope, deep)
+    all.push(item)
+    nodes.push(item.node)
+    next = item.next
+  }
+  calmly(choice(node.AnyOf(nodes), next, all), all)
+}
+
+private fn all_of(r: Reader, left: Built, scope: Scope, deep: Int) -> Built! {
+  var all = [left]
+  var nodes = [left.node]
+  var next = left.next
+  while r.mark(next) == token.And {
+    let item = expression(r, next + 1, AND, scope, deep)
+    all.push(item)
+    nodes.push(item.node)
+    next = item.next
+  }
+  calmly(choice(node.AllOf(nodes), next, all), all)
+}
+
+// `when ? yes : no`
+private fn choose(r: Reader, left: Built, scope: Scope, deep: Int) -> Built! {
+  r.addition(left.next, "`a ? b : c`")?
+  let yes = expression(r, left.next + 1, 0, scope, deep)
+  r.expect(yes.next, token.Colon)
+  let no = expression(r, yes.next + 1, CHOICE - 1, scope, deep)
+  choice(node.Choose(left.node, yes.node, no.node), no.next, [left, yes, no])
+}
+
+private fn compare(r: Reader, left: Built, how: Comparison, scope: Scope, deep: Int) -> Built! {
+  let right = expression(r, left.next + 1, COMPARE, scope, deep)
+  calmly(side(node.Compare(how, left.node, right.node), right.next, [left, right], 0).scalar(), [left, right])
+}
+
+private fn calculate(r: Reader, left: Built, how: Calculation, power: Int, scope: Scope, deep: Int) -> Built! {
+  r.addition(left.next, "arithmetic")?
+  let right = expression(r, left.next + 1, power, scope, deep)
+  side(node.Calculate(r.byte(left.next), how, left.node, right.node), right.next, [left, right], 0).scalar()
+}

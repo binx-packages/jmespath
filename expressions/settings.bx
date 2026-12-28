@@ -1,0 +1,42 @@
+/*
+  How an expression is read, and how much it may do.
+*/
+
+import functions.builtin.{Builtin}
+import functions.own.{Function}
+
+/*
+  JMESPath is specified at jmespath.org. JMESPath Community goes on from there, with
+  arithmetic, `$`, `let`, `a ? b : c`, slices of text and 15 more functions, and
+  answers differently in three places (see the README).
+*/
+enum Dialect {
+  // Only what jmespath.org specifies: the expression works everywhere.
+  Official = "official"
+
+  // The answers of jmespath.org, and the additions of the community.
+  Extended = "extended"
+
+  // As JMESPath Community, where it differs too.
+  Community = "community"
+}
+
+type Settings {
+  dialect: Dialect = "extended"
+
+  // Functions of the program. One with the name of a function of JMESPath takes its
+  // place.
+  functions: List[Function] = []
+
+  // Functions of JMESPath that aren't there.
+  without: List[Builtin] = []
+
+  // How many bytes an expression may have, and how deep brackets, `!` and steps may
+  // go. A result can't be deeper than the document and this together.
+  length: Int = 65_536
+  depth: Int = 256
+
+  // How much one search may do. One is about a step for one item, or 16 bytes of
+  // text. 0: no limit.
+  work: Int = 20_000_000
+}

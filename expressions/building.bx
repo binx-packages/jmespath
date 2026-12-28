@@ -1,0 +1,114 @@
+/*
+  A part of an expression that has been read, and how much it can do.
+
+  An expression that a stranger writes can ask for more than any computer has:
+  `[@,@]|[@,@]|...` doubles what it finds each time. So while an expression is read,
+  it's counted how much larger and deeper than the document its answer can be. When
+  that is a lot, the answer is measured, and refused past the limit.
+*/
+
+import expressions.node.{Node}
+
+// Nobody knows how much larger: it's always measured.
+let UNKNOWN = 1.0e300
+
+type Built {
+  node: Node
+
+  // The token after it.
+  next: Int
+
+  // How deep the tree is, and how many nodes it has.
+  deep: Int = 1
+  size: Int = 1
+
+  // How much deeper, and how many times larger, an answer can be than what is there.
+  nest: Int = 0
+  grow: Float = 1.0
+
+  // Whether it brings something that isn't in the item: `$`, or a variable.
+  outside: Bool = false
+
+  // Whether it can't fail: only names, values, and comparing those.
+  calm: Bool = false
+
+  // The answer is a number or true or false, whatever was looked at.
+  fn scalar(self) -> Built {
+    var out = self
+    out.nest = 0
+    out.grow = 1.0
+    out.outside = false
+    out
+  }
+}
+
+fn leaf(node: Node, next: Int) -> Built {
+  Built(node, next, calm: true)
+}
+
+// Something made of `of` that can't fail when those can't.
+fn calmly(built: Built, of: List[Built]) -> Built {
+  var out = built
+  out.calm = true
+  for part in of {
+    out.calm = out.calm and part.calm
+  }
+  out
+}
+
+private fn larger(a: Int, b: Int) -> Int {
+  a > b ? a : b
+}
+
+private fn times(a: Float, b: Float) -> Float {
+  let product = a * b
+  product < UNKNOWN ? product : UNKNOWN
+}
+
+// The second one looks at what the first one found.
+fn then(node: Node, next: Int, first: Built, second: Built) -> Built {
+  Built(
+    node,
+    next,
+    deep: larger(first.deep, second.deep) + 1,
+    size: first.size + second.size + 1,
+    nest: first.nest + second.nest,
+    grow: times(first.grow, second.grow),
+    outside: first.outside or second.outside
+  )
+}
+
+// A projection: `each` looks at every item of `of`. When it brings the whole document
+// for each item, the answer can be of any size.
+fn inside(node: Node, of: Built, each: Built) -> Built {
+  var out = then(node, each.next, of, each)
+  if each.outside {
+    out.grow = UNKNOWN
+  }
+  out
+}
+
+// All of them are in the answer, `nest` levels deeper.
+fn side(node: Node, next: Int, of: List[Built], nest: Int) -> Built {
+  var out = Built(node, next, grow: 0.0)
+  for part in of {
+    out.deep = larger(out.deep, part.deep + 1)
+    out.size += part.size
+    out.nest = larger(out.nest, part.nest + nest)
+    out.grow += part.grow
+    out.outside = out.outside or part.outside
+  }
+  out
+}
+
+// One of them is the answer.
+fn choice(node: Node, next: Int, of: List[Built]) -> Built {
+  var out = side(node, next, of, 0)
+  out.grow = 1.0
+  for part in of {
+    if part.grow > out.grow {
+      out.grow = part.grow
+    }
+  }
+  out
+}

@@ -1,0 +1,109 @@
+/*
+  jmespath: asks JSON a question, for BinX.
+
+    import jmespath
+    import jsonvalue
+
+    let orders = jsonvalue.parse(text)
+
+    jmespath.search("orders[?city == 'Laval'].total | sum(@)", orders)?     // 41.5
+
+    let by_city = jmespath.compile("sort_by(orders, &total)[-3:].\{id: id, city: city\}")
+    by_city.search(orders)?                    // read once, asked many times
+
+  The language is JMESPath, as jmespath.org specifies it, with the additions of
+  JMESPath Community. The package needs no permission.
+
+  This file is the door. Reading an expression is in expressions/, asking a document
+  in searching/, the functions of the language in functions/.
+*/
+
+import jsonvalue
+import expressions.building.{Built}
+import expressions.parser.{read}
+import searching.env.{Env}
+import searching.evaluate.{counter}
+
+export expressions.problem.{Reason}
+export expressions.settings.{Dialect, Settings}
+export functions.builtin.{Builtin, Kind, Need, Param}
+export functions.own.{Function, Given}
+
+/*
+  An expression that has been read: `compile` makes one. It can be used for any number
+  of documents, by many processes.
+*/
+type Expression {
+  // As it was written.
+  text: String
+  private built: Built
+  private how: Settings
+
+  // What it finds in the document: null when there's nothing. A failure is `Invalid`,
+  // with the place in the expression and a `reason` in `e.fields`.
+  fn search(self, document: jsonvalue.Value) -> jsonvalue.Value! {
+    let env = Env(
+      self.text,
+      root: document,
+      vars: [],
+      own: self.how.functions,
+      done: counter(),
+      most: self.how.work,
+      slices: self.how.dialect != "official",
+      community: self.how.dialect == "community"
+    )
+    evaluate.search(env, self.built.node, self.built.grow)
+  }
+
+  // The same, from JSON text to JSON text.
+  fn search_text(self, json: String) -> String! {
+    self.search(jsonvalue.parse(json))?.encode()
+  }
+}
+
+// Reads an expression, and says where a mistake is.
+fn compile(expression: String) -> Expression! {
+  compile_with(expression, Settings())
+}
+
+fn compile_with(expression: String, how: Settings) -> Expression! {
+  Expression(expression, read(expression, how), how)
+}
+
+// Reads and asks once. To ask more than once, keep what `compile` gives.
+fn search(expression: String, document: jsonvalue.Value) -> jsonvalue.Value! {
+  compile(expression)?.search(document)
+}
+
+// From JSON text to JSON text.
+fn search_text(expression: String, json: String) -> String! {
+  compile(expression)?.search_text(json)
+}
+
+// ================================================================ errors
+
+/*
+  The mistake, shown under the expression, for a terminal or in a <pre>:
+
+    orders[?city = 'Laval']
+                 ^ expected ']' here, found =: `==` compares
+*/
+fn point(expression: String, e: Error) -> String {
+  problem.point(expression, e)
+}
+
+// ================================================================ functions
+
+/*
+  A function of your own, for `Settings(functions: [...])`:
+
+    jmespath.function("twice", fn(given) => jsonvalue.int(given.int(0) * 2)).takes("number")
+*/
+fn function(name: String, run: fn(Given) -> jsonvalue.Value!) -> Function {
+  Function(name, run)
+}
+
+// What a function of the language takes: `sort_by(array, expression)`.
+fn signature(name: Builtin) -> String {
+  builtin.written(name.text(), builtin.params(name))
+}

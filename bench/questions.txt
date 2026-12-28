@@ -1,0 +1,12 @@
+small|shop.address.city
+small|orders[?paid].total | [0]
+large|orders[?city == 'Laval'].total
+large|orders[?total > `100`] | length(@)
+large|orders[?paid && total > `50` && city != 'Laval'].id
+large|sum(orders[*].total)
+large|sort_by(orders, &total)[-5:].{id: id, total: total}
+large|sort_by(orders, &city)[*].id
+large|orders[].lines[].item
+large|orders[*].{id: id, city: city, first: lines[0].item}
+large|max_by(orders, &total).id
+large|join(', ', orders[?contains(city, 'u')].city)

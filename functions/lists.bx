@@ -1,0 +1,190 @@
+/*
+  The functions for lists and objects.
+*/
+
+import jsonvalue
+import functions.numbers.{NOT_SCALED, order, places_of, scaled}
+
+// From this many fields on, jsonvalue finds a field with a Map.
+let INDEXED = 17
+
+// ================================================================ objects
+
+/*
+  An object that is being made. A name that comes again keeps its place and gets the
+  new value.
+*/
+type Making {
+  names: List[String] = []
+  vals: List[jsonvalue.Value] = []
+  index: Map[String, Int] = {}
+
+  var fn set(self, name: String, value: jsonvalue.Value) {
+    let at = self.place(name)
+    if at >= 0 {
+      self.vals[at] = value
+      return
+    }
+    self.names.push(name)
+    self.vals.push(value)
+    if self.names.len() == INDEXED {
+      for i in 0..INDEXED {
+        self.index[self.names[i]] = i
+      }
+    } else if self.names.len() > INDEXED {
+      self.index[name] = self.names.len() - 1
+    }
+  }
+
+  // Where a name is, or -1.
+  fn place(self, name: String) -> Int {
+    if self.names.len() >= INDEXED {
+      return self.index[name] ?? -1
+    }
+    for i in 0..self.names.len() {
+      if self.names[i] == name {
+        return i
+      }
+    }
+    -1
+  }
+
+  fn done(self) -> jsonvalue.Value {
+    jsonvalue.Obj(jsonvalue.Fields(self.names, self.vals, self.index))
+  }
+}
+
+// ================================================================ order
+
+type Whole {
+  key: Int
+  at: Int
+}
+
+type Exact {
+  key: String
+  at: Int
+}
+
+// In which order the items come: the place of the smallest key, then the next. Equal
+// ones stay as they were.
+fn order_of_numbers(keys: List[String]) -> List[Int] {
+  let places = places_of(keys)
+  var units: List[Int] = []
+  var least = 0
+  var most = 0
+  for key in keys {
+    let n = places < 0 ? NOT_SCALED : scaled(key, places)
+    if n == NOT_SCALED {
+      return order_of_others(keys)
+    }
+    least = n < least ? n : least
+    most = n > most ? n : most
+    units.push(n)
+  }
+
+  // A number and its place in one Int, when both fit: the fastest there is to sort.
+  if keys.len() < PLACES and most - least < 4_000_000_000_000 {
+    for i in 0..units.len() {
+      units[i] = (units[i] - least) * PLACES + i
+    }
+    units.sort()
+    for i in 0..units.len() {
+      units[i] = units[i] % PLACES
+    }
+    return units
+  }
+  var all: List[Whole] = []
+  for i in 0..units.len() {
+    all.push(Whole(units[i], i))
+  }
+  all.sort_by(fn(x) => x.key)
+  var out: List[Int] = []
+  for x in all {
+    out.push(x.at)
+  }
+  out
+}
+
+// How many places fit beside a number.
+let PLACES = 1_048_576
+
+private fn order_of_others(keys: List[String]) -> List[Int] {
+  var all: List[Exact] = []
+  for i in 0..keys.len() {
+    all.push(Exact(keys[i], i))
+  }
+  all.sort_with(fn(a, b) => order(a.key, b.key) < 0)
+  places(all)
+}
+
+fn order_of_texts(keys: List[String]) -> List[Int] {
+  var all: List[Exact] = []
+  for i in 0..keys.len() {
+    all.push(Exact(keys[i], i))
+  }
+  all.sort_by(fn(x) => x.key)
+  places(all)
+}
+
+private fn places(all: List[Exact]) -> List[Int] {
+  var out: List[Int] = []
+  for x in all {
+    out.push(x.at)
+  }
+  out
+}
+
+// Where the smallest key is, or the largest. The first one, when there are several.
+fn best_of(keys: List[String], numbers: Bool, largest: Bool) -> Int {
+  var best = 0
+  for i in 1..keys.len() {
+    let turn = numbers ? order(keys[i], keys[best]) : keys[i] < keys[best] ? -1 : keys[i] == keys[best] ? 0 : 1
+    if (largest and turn > 0) or (not largest and turn < 0) {
+      best = i
+    }
+  }
+  best
+}
+
+// ================================================================ keys
+
+/*
+  The keys to compare: all numbers, or all texts. `bad` is the place of the first one
+  that is neither, or isn't as the first one is; -1 when they're fine.
+*/
+type Keys {
+  texts: List[String] = []
+  numbers: Bool = false
+  bad: Int = -1
+}
+
+fn keys_of(values: List[jsonvalue.Value]) -> Keys {
+  var out = Keys()
+  for i in 0..values.len() {
+    match values[i] {
+      Number(t) -> {
+        if i == 0 {
+          out.numbers = true
+        }
+        if not out.numbers {
+          out.bad = i
+          return out
+        }
+        out.texts.push(t)
+      }
+      Str(s) -> {
+        if out.numbers {
+          out.bad = i
+          return out
+        }
+        out.texts.push(s)
+      }
+      _ -> {
+        out.bad = i
+        return out
+      }
+    }
+  }
+  out
+}

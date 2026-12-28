@@ -1,0 +1,302 @@
+/*
+  Numbers, as JSON writes them.
+
+  A number that is only looked up keeps its text. Calculations are exact, as with
+  money, for numbers of up to 19 digits: 0.1 + 0.2 is 0.3. Larger ones and those with an
+  exponent are calculated with Floats, as Go and Rust do with all.
+*/
+
+import jsonvalue
+import expressions.node.{Calculation}
+
+// Not a whole number of up to 18 digits.
+let NOT_WHOLE = -9_223_372_036_854_775_807
+
+// The number of a text like "525" or "-7". "-0" isn't written as 0 is.
+fn whole(t: String) -> Int {
+  let n = scaled(t, 0)
+  n == 0 and t != "0" ? NOT_WHOLE : n
+}
+
+// It doesn't fit.
+let NOT_SCALED = -9_223_372_036_854_775_807
+
+// How many places behind the point most numbers can be compared with.
+let MICRO = 6
+
+// The number times 10 as often as `places` says, when that is a whole number of up to 18
+// digits: 19.9 with 2 places is 1990. Nothing but its bytes is looked at.
+fn scaled(t: String, places: Int) -> Int {
+  let n = t.len()
+  let from = n > 0 and t.byte(0) == 45 ? 1 : 0
+  if n > 19 {
+    return NOT_SCALED
+  }
+  var sum = 0
+  var i = from
+  while i < n {
+    let c = t.byte(i)
+    if c < 48 or c > 57 {
+      break
+    }
+    sum = sum * 10 + (c - 48)
+    i++
+  }
+  var left = places
+  if i < n {
+    if t.byte(i) != 46 {
+      return NOT_SCALED
+    }
+    i++
+    left -= n - i
+    while i < n {
+      let c = t.byte(i)
+      if c < 48 or c > 57 {
+        return NOT_SCALED
+      }
+      sum = sum * 10 + (c - 48)
+      i++
+    }
+  }
+  if left < 0 {
+    return NOT_SCALED
+  }
+  while left > 0 {
+    if sum > 99_999_999_999_999_999 {
+      return NOT_SCALED
+    }
+    sum = sum * 10
+    left--
+  }
+  if sum > 999_999_999_999_999_999 {
+    return NOT_SCALED
+  }
+  from == 1 ? -sum : sum
+}
+
+// How many places behind the point all of them need, or -1 when one is written another
+// way.
+fn places_of(texts: List[String]) -> Int {
+  var most = 0
+  for t in texts {
+    if t.len() > 19 or t.contains("e") or t.contains("E") {
+      return -1
+    }
+    match t.find(".") {
+      some(at) -> most = t.len() - at - 1 > most ? t.len() - at - 1 : most
+      none -> {}
+    }
+  }
+  most
+}
+
+// The number, when `+`, `-`, `*` and `/` of two like it can't be too long for a Decimal.
+private fn exact(t: String) -> Decimal? {
+  if t.len() > 20 or t.contains("e") or t.contains("E") {
+    return none
+  }
+  t.to_decimal()
+}
+
+private fn float(t: String) -> Float {
+  t.to_float() ?? 0.0
+}
+
+// ================================================================ comparing
+
+// Below 0 when `a` is less, 0 when they're equal, above 0 when it's more.
+fn order(a: String, b: String) -> Int {
+  let x = scaled(a, MICRO)
+  let y = scaled(b, MICRO)
+  if x != NOT_SCALED and y != NOT_SCALED {
+    return x < y ? -1 : x > y ? 1 : 0
+  }
+  match exact(a) {
+    some(p) -> match exact(b) {
+      some(q) -> return p < q ? -1 : p > q ? 1 : 0
+      none -> {}
+    }
+    none -> {}
+  }
+  jsonvalue.compare_numbers(a, b)
+}
+
+// ================================================================ calculating
+
+// The text of a Decimal, without zeros that say nothing.
+private fn tidy(d: Decimal) -> String {
+  let t = "{d}"
+  if not t.contains(".") {
+    return t
+  }
+  var end = t.len()
+  while t.byte(end - 1) == 48 {
+    end--
+  }
+  if t.byte(end - 1) == 46 {
+    end--
+  }
+  let short = t.slice(0, end)
+  short == "-0" ? "0" : short
+}
+
+// The JSON of a Float, or none when it's no number.
+private fn float_text(x: Float) -> String? {
+  match jsonvalue.float(x) {
+    Number(t) -> t.ends_with(".0") ? t.slice(0, t.len() - 2) : t
+    _ -> none
+  }
+}
+
+// `a + b` and the others. None when that isn't a number: divided by zero, too large.
+fn calculated(how: Calculation, a: String, b: String) -> String? {
+  let x = whole(a)
+  let y = whole(b)
+  if x != NOT_WHOLE and y != NOT_WHOLE {
+    match how {
+      Plus -> return "{x + y}"
+      Minus -> return "{x - y}"
+      Rest -> return y == 0 ? none : "{x % y}"
+      Whole -> return y == 0 ? none : "{floor_divided(x, y)}"
+      _ -> {}
+    }
+  }
+  match exact(a) {
+    some(p) -> match exact(b) {
+      some(q) -> return with_decimals(how, p, q)
+      none -> {}
+    }
+    none -> {}
+  }
+  with_floats(how, float(a), float(b))
+}
+
+private fn floor_divided(x: Int, y: Int) -> Int {
+  let q = x / y
+  x % y != 0 and (x < 0) != (y < 0) ? q - 1 : q
+}
+
+private fn with_decimals(how: Calculation, p: Decimal, q: Decimal) -> String? {
+  match how {
+    Plus -> tidy(p + q)
+    Minus -> tidy(p - q)
+    Times -> tidy(p * q)
+    Divided -> q == 0 ? none : quotient(p, q)
+    _ -> {
+      if q == 0 {
+        return none
+      }
+
+      // As whole numbers of the smaller unit, when they fit: 7.5 % 0.2 is 75 % 2 tenths.
+      let places = p.places() > q.places() ? p.places() : q.places()
+      let unit = power_of_ten(places)
+      match (p * unit).to_int() {
+        some(x) -> match (q * unit).to_int() {
+          some(y) -> return how == "%" ? tidy((x % y).to_decimal() / unit) : "{floor_divided(x, y)}"
+          none -> {}
+        }
+        none -> {}
+      }
+      with_floats(how, p.to_float(), q.to_float())
+    }
+  }
+}
+
+// Exact when it ends soon. If not, the nearest Float: 2 / 3 is 0.6666666666666666.
+private fn quotient(p: Decimal, q: Decimal) -> String? {
+  let all = p / q
+  let short = tidy(all)
+  if short.len() <= 20 and all * q == p {
+    return short
+  }
+  float_text(all.to_float())
+}
+
+private fn power_of_ten(n: Int) -> Decimal {
+  var out: Decimal = 1
+  for _ in 0..n {
+    out = out * 10
+  }
+  out
+}
+
+private fn with_floats(how: Calculation, x: Float, y: Float) -> String? {
+  match how {
+    Plus -> float_text(x + y)
+    Minus -> float_text(x - y)
+    Times -> float_text(x * y)
+    Divided -> float_text(x / y)
+    Rest -> float_text(x - y * (x / y).trunc())
+    Whole -> float_text((x / y).floor())
+  }
+}
+
+// `-t`
+fn negative(t: String) -> String {
+  if t.starts_with("-") {
+    return t.slice(1, t.len())
+  }
+  t == "0" ? t : "-{t}"
+}
+
+// ================================================================ rounding
+
+fn rounded(t: String, up: Bool) -> String {
+  if whole(t) != NOT_WHOLE {
+    return t
+  }
+  match exact(t) {
+    some(d) -> tidy(up ? d.ceil(0) : d.floor(0))
+    none -> {
+      if jsonvalue.Number(t).is_integer() {
+        return t
+      }
+      let x = float(t)
+      float_text(up ? x.ceil() : x.floor()) ?? t
+    }
+  }
+}
+
+// ================================================================ sums
+
+// All of them together. None when it's too large, or when one isn't a number.
+fn sum(texts: List[String]) -> String? {
+  let places = places_of(texts)
+  var i = 0
+
+  // As whole numbers of the smallest unit, for as long as they fit.
+  var units = 0
+  while places >= 0 and i < texts.len() {
+    let n = scaled(texts[i], places)
+    if n == NOT_SCALED or units > 1_000_000_000_000_000_000 or units < -1_000_000_000_000_000_000 {
+      break
+    }
+    units += n
+    i++
+  }
+  if i == texts.len() and places == 0 {
+    return "{units}"
+  }
+
+  var total = units.to_decimal()
+  if places > 0 {
+    total = total / power_of_ten(places)
+  }
+  while i < texts.len() and total.abs() < 10_000_000_000_000_000_000 {
+    match exact(texts[i]) {
+      some(d) -> total = total + d
+      none -> break
+    }
+    i++
+  }
+  if i == texts.len() {
+    return tidy(total)
+  }
+
+  var rough = total.to_float()
+  while i < texts.len() {
+    rough += float(texts[i])
+    i++
+  }
+  float_text(rough)
+}

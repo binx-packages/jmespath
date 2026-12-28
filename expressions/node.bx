@@ -1,0 +1,91 @@
+/*
+  What an expression is once it has been read: a tree.
+
+  `orders[?city == 'Laval'].total | sum(@)` becomes
+
+    Pipe([
+      Filter(Path(["orders"]), Compare(Equal, Path(["city"]), Literal("Laval")), Path(["total"]), ...),
+      Call(at, Sum, [Current])
+    ])
+*/
+
+import jsonvalue
+import functions.builtin.{Builtin}
+
+enum Comparison {
+  Equal = "=="
+  Different = "!="
+  Less = "<"
+  LessOrEqual = "<="
+  More = ">"
+  MoreOrEqual = ">="
+}
+
+enum Calculation {
+  Plus = "+"
+  Minus = "-"
+  Times = "*"
+  Divided = "/"
+  Rest = "%"
+  Whole = "//"
+}
+
+// The place that a slice doesn't say, as the start in `[:2]`.
+let UNSAID = -9_223_372_036_854_775_807
+
+enum Node {
+  // `@`, `$`, a value in backticks or quotes, and `$name`: its place among the names
+  // that `let` gave.
+  Current
+  Root
+  Literal(value: jsonvalue.Value)
+  Variable(place: Int)
+
+  // `a.b.c`: all the names at once.
+  Path(names: List[String])
+  Index(place: Int)
+
+  // The second one looks at what the first one found.
+  Then(first: Node, second: Node)
+
+  // `a | b | c`
+  Pipe(steps: List[Node])
+
+  // `list[*].each`, `object.*.each`, `list[].each`, `list[1:5].each` and
+  // `list[?keep].each`. `work` is how many nodes run for one item, and `calm` says that
+  // `keep` has no functions.
+  Each(of: Node, each: Node, work: Int)
+  EachValue(of: Node, each: Node, work: Int)
+  EachInside(of: Node, each: Node, work: Int)
+  EachBetween(of: Node, part: Slice, each: Node, work: Int)
+  EachWhere(of: Node, keep: Node, each: Node, work: Int, calm: Bool)
+
+  // `[a, b]` and `{x: a, y: b}`
+  Items(items: List[Node])
+  Members(names: List[String], items: List[Node])
+
+  AnyOf(items: List[Node])
+  AllOf(items: List[Node])
+  Not(of: Node)
+  Compare(how: Comparison, left: Node, right: Node)
+
+  // `at` is the place in the expression, for errors.
+  Calculate(at: Int, how: Calculation, left: Node, right: Node)
+  Negative(of: Node)
+  Positive(of: Node)
+  Choose(when: Node, yes: Node, no: Node)
+
+  // `let $a = first, $b = second in inside`
+  Let(values: List[Node], inside: Node)
+
+  // A function of JMESPath, or one of the program (`own` is its place among them).
+  // `works` says for each argument how many nodes it is, when it's an `&expression`.
+  Call(at: Int, name: Builtin, given: List[Node], works: List[Int])
+  CallOwn(at: Int, own: Int, given: List[Node], works: List[Int])
+}
+
+type Slice {
+  from: Int = UNSAID
+  to: Int = UNSAID
+  step: Int = 1
+}

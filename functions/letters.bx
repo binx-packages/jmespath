@@ -1,0 +1,80 @@
+/*
+  The characters of a text. JMESPath counts code points, not bytes: `é` is one.
+*/
+
+// How many bytes the character has that starts with this byte.
+fn size_of(first: Int) -> Int {
+  first < 128 ? 1 : first < 224 ? 2 : first < 240 ? 3 : 4
+}
+
+fn count(s: String) -> Int {
+  var n = 0
+  for i in 0..s.len() {
+    let c = s.byte(i)
+    n += c < 128 or c >= 192 ? 1 : 0
+  }
+  n
+}
+
+// The byte where character `k` starts, or the end of the text.
+fn byte_of(s: String, k: Int) -> Int {
+  var left = k
+  var i = 0
+  let n = s.len()
+  while i < n and left > 0 {
+    i += size_of(s.byte(i))
+    left--
+  }
+  i
+}
+
+// Where the last character before byte `end` starts.
+fn before(s: String, end: Int) -> Int {
+  var i = end - 1
+  while i > 0 and s.byte(i) >= 128 and s.byte(i) < 192 {
+    i--
+  }
+  i
+}
+
+// Each character by itself, `most` at most: the last one has all the rest then.
+fn characters(s: String, most: Int) -> List[String] {
+  var out: List[String] = []
+  var i = 0
+  while i < s.len() {
+    let to = out.len() + 1 == most ? s.len() : i + size_of(s.byte(i))
+    out.push(s.slice(i, to))
+    i = to
+  }
+  out
+}
+
+// The bytes where the characters start, and the end.
+private fn starts(s: String) -> List[Int] {
+  var out: List[Int] = []
+  for i in 0..s.len() {
+    let c = s.byte(i)
+    if c < 128 or c >= 192 {
+      out.push(i)
+    }
+  }
+  out.push(s.len())
+  out
+}
+
+// Every `step`th character from `from`, up to `to` without it.
+fn picked(s: String, from: Int, to: Int, step: Int) -> String {
+  if step == 1 {
+    let start = byte_of(s, from)
+    return to > from ? s.slice(start, start + byte_of(s.slice(start, s.len()), to - from)) : ""
+  }
+  let at = starts(s)
+  let bytes = s.to_bytes()
+  var out: List[Byte] = []
+  var i = from
+  while (step > 0 and i < to) or (step < 0 and i > to) {
+    out.append(bytes.slice(at[i], at[i + 1]))
+    i += step
+  }
+  out.to_bytes().to_string_lossy()
+}

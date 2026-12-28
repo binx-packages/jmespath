@@ -1,0 +1,391 @@
+/*
+  Asks a document: walks the tree of an expression, with the value that each part
+  looks at.
+*/
+
+import jsonvalue
+import shared
+import expressions.node.{Comparison, Node, Slice, UNSAID}
+import functions.builtin.{Builtin}
+import functions.calling.{accept, run}
+import functions.letters.{count, picked}
+import functions.lists.{Making}
+import functions.numbers.{calculated, negative, order}
+import functions.own.{given_of}
+import searching.columns.{column, holds}
+import searching.env.{Env}
+
+// Made once, and not for each comparison.
+let YES = jsonvalue.Bool(true)
+let NO = jsonvalue.Bool(false)
+
+// ================================================================ one step
+
+// What a node finds in `v`. The four that are nearly everywhere are here, and the rest
+// is a call away: a small function starts and ends faster.
+fn look(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
+  match n {
+    Current -> v
+    Path(names) -> walk(v, names)
+    Literal(value) -> value
+    Compare(how, left, right) -> compare(env, how, look(env, left, v), look(env, right, v))
+    _ -> look_on(env, n, v)
+  }
+}
+
+@noinline
+private fn look_on(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
+  match n {
+    AllOf(items) -> first_that(env, items, v, false)
+    AnyOf(items) -> first_that(env, items, v, true)
+    Then(first, second) -> then(env, first, second, v)
+    Index(place) -> v.at(place) ?? jsonvalue.Null
+    Not(of) -> truthy(look(env, of, v)) ? NO : YES
+    Items(_), Members(_, _) -> made(env, n, v)
+    Pipe(steps) -> pipe(env, steps, v)
+    Root -> env.root
+    Variable(place) -> env.vars[place]
+    Call(at, name, given, works) -> call(env, at, name, given, works, v)
+    CallOwn(at, own, given, works) -> call_own(env, at, own, given, works, v)
+    Choose(when, yes, no) -> truthy(look(env, when, v)) ? look(env, yes, v) : look(env, no, v)
+    Let(values, inside) -> let_in(env, values, inside, v)
+    Negative(_), Positive(_), Calculate(_, _, _, _) -> number(env, n, v)
+    _ -> each_of(env, n, v)
+  }
+}
+
+// The projections.
+@noinline
+private fn each_of(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
+  match n {
+    Each(of, each, work) -> match look(env, of, v)? {
+      Arr(items) -> project(env, items, each, work)
+      _ -> jsonvalue.Null
+    }
+    EachWhere(of, keep, each, work, calm) -> match look(env, of, v)? {
+      Arr(items) -> filter(env, items, keep, each, work, calm)
+      _ -> jsonvalue.Null
+    }
+    EachInside(of, each, work) -> match look(env, of, v)? {
+      Arr(items) -> flatten(env, items, each, work)
+      _ -> jsonvalue.Null
+    }
+    EachValue(of, each, work) -> match look(env, of, v)? {
+      Obj(f) -> project(env, f.vals, each, work)
+      _ -> jsonvalue.Null
+    }
+    EachBetween(of, part, each, work) -> between(env, look(env, of, v), part, each, work)
+    _ -> jsonvalue.Null
+  }
+}
+
+@noinline
+private fn then(env: Env, first: Node, second: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
+  let found = look(env, first, v)
+  if env.community and found.is_null() {
+    return found
+  }
+  look(env, second, found)
+}
+
+@noinline
+private fn pipe(env: Env, steps: List[Node], v: jsonvalue.Value) -> jsonvalue.Value! {
+  var at = v
+  for step in steps {
+    at = look(env, step, at)
+  }
+  at
+}
+
+// `[a, b]` and `{x: a}`
+@noinline
+private fn made(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
+  if v.is_null() and not env.community {
+    return v
+  }
+  match n {
+    Items(items) -> jsonvalue.Arr(all(env, items, v))
+    Members(names, items) -> members(names, all(env, items, v))
+    _ -> jsonvalue.Null
+  }
+}
+
+@noinline
+private fn let_in(env: Env, values: List[Node], inside: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
+  var inner = env
+  for value in values {
+    inner.vars.push(look(env, value, v))
+  }
+  look(inner, inside, v)
+}
+
+// Arithmetic: null when something isn't a number.
+@noinline
+private fn number(env: Env, n: Node, v: jsonvalue.Value) -> jsonvalue.Value! {
+  match n {
+    Negative(of) -> match look(env, of, v)? {
+      Number(t) -> jsonvalue.Number(negative(t))
+      _ -> jsonvalue.Null
+    }
+    Positive(of) -> {
+      let found = look(env, of, v)
+      found.is_number() ? found : jsonvalue.Null
+    }
+    Calculate(at, how, left, right) -> {
+      let a = look(env, left, v).number_text()
+      let b = look(env, right, v).number_text()
+      match a {
+        some(x) -> match b {
+          some(y) -> match calculated(how, x, y) {
+            some(t) -> jsonvalue.Number(t)
+            none -> return env.fail(at, "not-a-number", "this divides by zero, or is larger than a number can be")
+          }
+          none -> jsonvalue.Null
+        }
+        none -> jsonvalue.Null
+      }
+    }
+    _ -> jsonvalue.Null
+  }
+}
+
+private fn walk(v: jsonvalue.Value, names: List[String]) -> jsonvalue.Value {
+  var at = v
+  for i in 0..names.len() {
+    match at {
+      Obj(f) -> {
+        let place = f.find(names[i])
+        if place < 0 {
+          return jsonvalue.Null
+        }
+        at = f.vals[place]
+      }
+      _ -> return jsonvalue.Null
+    }
+  }
+  at
+}
+
+// Null, false, and what is empty don't count as true. 0 does.
+fn truthy(v: jsonvalue.Value) -> Bool {
+  match v {
+    Bool(on) -> on
+    Null -> false
+    Number(_) -> true
+    Str(s) -> s != ""
+    Arr(items) -> items.len() > 0
+    Obj(f) -> f.names.len() > 0
+  }
+}
+
+private fn first_that(env: Env, items: List[Node], v: jsonvalue.Value, wanted: Bool) -> jsonvalue.Value! {
+  var found = jsonvalue.Null
+  for item in items {
+    found = look(env, item, v)
+    if truthy(found) == wanted {
+      return found
+    }
+  }
+  found
+}
+
+private fn all(env: Env, items: List[Node], v: jsonvalue.Value) -> List[jsonvalue.Value]! {
+  var out: List[jsonvalue.Value] = []
+  for item in items {
+    out.push(look(env, item, v))
+  }
+  out
+}
+
+private fn members(names: List[String], values: List[jsonvalue.Value]) -> jsonvalue.Value {
+  var made = Making()
+  for i in 0..names.len() {
+    made.set(names[i], values[i])
+  }
+  made.done()
+}
+
+fn compare(env: Env, how: Comparison, a: jsonvalue.Value, b: jsonvalue.Value) -> jsonvalue.Value! {
+  match how {
+    Equal -> env.same(a, b) ? YES : NO
+    Different -> env.same(a, b) ? NO : YES
+    _ -> match a {
+      Number(x) -> match b {
+        Number(y) -> {
+          let turn = order(x, y)
+          let yes = match how {
+            Less -> turn < 0
+            LessOrEqual -> turn <= 0
+            More -> turn > 0
+            _ -> turn >= 0
+          }
+          yes ? YES : NO
+        }
+        _ -> jsonvalue.Null
+      }
+      _ -> jsonvalue.Null
+    }
+  }
+}
+
+// ================================================================ projections
+
+private fn project(env: Env, items: List[jsonvalue.Value], each: Node, work: Int) -> jsonvalue.Value! {
+  env.spend(items.len() * work)?
+  jsonvalue.Arr(without_null(column(env, each, items)))
+}
+
+private fn without_null(values: List[jsonvalue.Value]) -> List[jsonvalue.Value] {
+  var out: List[jsonvalue.Value] = []
+  for value in values {
+    if not value.is_null() {
+      out.push(value)
+    }
+  }
+  out
+}
+
+private fn filter(env: Env, items: List[jsonvalue.Value], keep: Node, each: Node, work: Int, calm: Bool) -> jsonvalue.Value! {
+  env.spend(items.len() * work)?
+  var kept: List[jsonvalue.Value] = []
+  if calm {
+    let fits = holds(env, keep, items)
+    for i in 0..items.len() {
+      if fits[i] {
+        kept.push(items[i])
+      }
+    }
+  } else {
+    for item in items {
+      if truthy(look(env, keep, item)) {
+        kept.push(item)
+      }
+    }
+  }
+  jsonvalue.Arr(without_null(column(env, each, kept)))
+}
+
+// Lists inside the list open up, one level.
+private fn flatten(env: Env, items: List[jsonvalue.Value], each: Node, work: Int) -> jsonvalue.Value! {
+  var flat: List[jsonvalue.Value] = []
+  for item in items {
+    match item {
+      Arr(inner) -> {
+        env.spend(inner.len())?
+        flat.append(inner)
+      }
+      _ -> flat.push(item)
+    }
+  }
+  project(env, flat, each, work)
+}
+
+private fn between(env: Env, of: jsonvalue.Value, part: Slice, each: Node, work: Int) -> jsonvalue.Value! {
+  match of {
+    Arr(items) -> {
+      let step = part.step
+      let from = start_of(part, items.len())
+      let to = end_of(part, items.len())
+      if step == 1 {
+        return project(env, to > from ? items.slice(from, to) : [], each, work)
+      }
+      var some_: List[jsonvalue.Value] = []
+      var i = from
+      while (step > 0 and i < to) or (step < 0 and i > to) {
+        some_.push(items[i])
+        i += step
+      }
+      project(env, some_, each, work)
+    }
+    Str(s) -> {
+      if not env.slices {
+        return jsonvalue.Null
+      }
+      env.spend_text(s.len())?
+      let n = count(s)
+      look(env, each, jsonvalue.Str(picked(s, start_of(part, n), end_of(part, n), part.step)))
+    }
+    _ -> jsonvalue.Null
+  }
+}
+
+private fn start_of(part: Slice, n: Int) -> Int {
+  if part.from == UNSAID {
+    return part.step < 0 ? n - 1 : 0
+  }
+  held(part.from, n, part.step)
+}
+
+private fn end_of(part: Slice, n: Int) -> Int {
+  if part.to == UNSAID {
+    return part.step < 0 ? -1 : n
+  }
+  held(part.to, n, part.step)
+}
+
+// A place counted from the end when it's below 0, and never outside the list.
+private fn held(place: Int, n: Int, step: Int) -> Int {
+  let at = place < 0 ? place + n : place
+  if at < 0 {
+    return step < 0 ? -1 : 0
+  }
+  if at >= n {
+    return step < 0 ? n - 1 : n
+  }
+  at
+}
+
+// ================================================================ functions
+
+private fn call(env: Env, at: Int, name: Builtin, given: List[Node], works: List[Int], v: jsonvalue.Value) -> jsonvalue.Value! {
+  let values = arguments(env, given, works, v)
+  var results: List[jsonvalue.Value] = []
+  for i in 0..works.len() {
+    if works[i] > 0 {
+      // The list is the other argument.
+      let items = values[1 - i].as_array() ?? []
+      env.spend(items.len() * works[i])?
+      results = column(env, given[i], items)
+    }
+  }
+  run(env, at, name, values, results)
+}
+
+// The values of the arguments: null for an `&expression`.
+private fn arguments(env: Env, given: List[Node], works: List[Int], v: jsonvalue.Value) -> List[jsonvalue.Value]! {
+  var out: List[jsonvalue.Value] = []
+  for i in 0..given.len() {
+    out.push(works[i] > 0 ? jsonvalue.Null : look(env, given[i], v))
+  }
+  out
+}
+
+private fn call_own(env: Env, at: Int, own: Int, given: List[Node], works: List[Int], v: jsonvalue.Value) -> jsonvalue.Value! {
+  let f = env.own[own]
+  let values = arguments(env, given, works, v)
+  accept(env, at, f, values, works)?
+  let use = fn(i: Int, item: jsonvalue.Value) -> jsonvalue.Value! {
+    if i < 0 or i >= works.len() or works[i] == 0 {
+      return jsonvalue.Null
+    }
+    env.spend(works[i])?
+    look(env, given[i], item)
+  }
+  f.run(given_of(values, use))
+}
+
+// ================================================================ a whole search
+
+// `grow`: how many times larger than the document the answer can be.
+fn search(env: Env, n: Node, grow: Float) -> jsonvalue.Value! {
+  let found = look(env, n, env.root)
+  if grow > 16.0 {
+    env.measure(found)?
+  }
+  found
+}
+
+// What counts the work of one search.
+fn counter() -> shared.Number {
+  shared.number(0)
+}

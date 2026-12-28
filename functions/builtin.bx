@@ -1,0 +1,144 @@
+/*
+  The functions of JMESPath, and what each one takes.
+*/
+
+// What a function takes. The texts are those of the JMESPath specification.
+enum Kind {
+  Any = "any"
+  Null = "null"
+  Boolean = "boolean"
+  Number = "number"
+  Text = "string"
+  Array = "array"
+  Object = "object"
+  Numbers = "array[number]"
+  Texts = "array[string]"
+  Arrays = "array[array]"
+
+  // `&total`: not a value, but an expression to use on each item.
+  Reference = "expression"
+}
+
+enum Need {
+  Once = "once"
+  Optional = "optional"
+
+  // Once or more often. Only the last one.
+  Repeated = "repeated"
+}
+
+// One argument: what it may be, and whether it must be there.
+type Param {
+  kinds: List[Kind]
+  need: Need = "once"
+}
+
+enum Builtin {
+  // The specification of jmespath.org
+  Abs = "abs"
+  Avg = "avg"
+  Ceil = "ceil"
+  Contains = "contains"
+  EndsWith = "ends_with"
+  Floor = "floor"
+  Join = "join"
+  Keys = "keys"
+  Length = "length"
+  MapOver = "map"
+  Max = "max"
+  MaxBy = "max_by"
+  Merge = "merge"
+  Min = "min"
+  MinBy = "min_by"
+  NotNull = "not_null"
+  Reverse = "reverse"
+  Sort = "sort"
+  SortBy = "sort_by"
+  StartsWith = "starts_with"
+  Sum = "sum"
+  ToArray = "to_array"
+  ToNumber = "to_number"
+  ToText = "to_string"
+  TypeOf = "type"
+  Values = "values"
+
+  // Those that JMESPath Community added
+  FindFirst = "find_first"
+  FindLast = "find_last"
+  FromItems = "from_items"
+  GroupBy = "group_by"
+  Items = "items"
+  Lower = "lower"
+  PadLeft = "pad_left"
+  PadRight = "pad_right"
+  Replace = "replace"
+  Split = "split"
+  Trim = "trim"
+  TrimLeft = "trim_left"
+  TrimRight = "trim_right"
+  Upper = "upper"
+  Zip = "zip"
+}
+
+// Whether the specification of jmespath.org has it.
+fn is_official(name: Builtin) -> Bool {
+  match name {
+    FindFirst, FindLast, FromItems, GroupBy, Items, Lower, PadLeft, PadRight -> false
+    Replace, Split, Trim, TrimLeft, TrimRight, Upper, Zip -> false
+    _ -> true
+  }
+}
+
+private fn one(kind: Kind) -> Param {
+  Param([kind])
+}
+
+private fn maybe(kind: Kind) -> Param {
+  Param([kind], "optional")
+}
+
+// What it takes.
+fn params(name: Builtin) -> List[Param] {
+  match name {
+    Abs, Ceil, Floor -> [one("number")]
+    Avg, Sum -> [one("array[number]")]
+    Contains -> [Param(["array", "string"]), one("any")]
+    EndsWith, StartsWith -> [one("string"), one("string")]
+    FindFirst, FindLast -> [one("string"), one("string"), maybe("number"), maybe("number")]
+    FromItems -> [one("array[array]")]
+    Items, Keys, Values -> [one("object")]
+    Join -> [one("string"), one("array[string]")]
+    Length -> [Param(["string", "array", "object"])]
+    Lower, Upper -> [one("string")]
+    MapOver -> [one("expression"), one("array")]
+    Max, Min, Sort -> [Param(["array[number]", "array[string]"])]
+    GroupBy, MaxBy, MinBy, SortBy -> [one("array"), one("expression")]
+    Merge -> [Param(["object"], "repeated")]
+    NotNull -> [Param(["any"], "repeated")]
+    PadLeft, PadRight -> [one("string"), one("number"), maybe("string")]
+    Replace -> [one("string"), one("string"), one("string"), maybe("number")]
+    Reverse -> [Param(["string", "array"])]
+    Split -> [one("string"), one("string"), maybe("number")]
+    ToArray, ToNumber, ToText, TypeOf -> [one("any")]
+    Trim, TrimLeft, TrimRight -> [one("string"), maybe("string")]
+    Zip -> [Param(["array"], "repeated")]
+  }
+}
+
+// `split(string, string, number?)`, for messages and for `functions()`.
+fn written(name: String, takes: List[Param]) -> String {
+  var parts: List[String] = []
+  for p in takes {
+    var kinds: List[String] = []
+    for k in p.kinds {
+      kinds.push(k.text())
+    }
+    let mark = match p.need {
+      Once -> ""
+      Optional -> "?"
+      Repeated -> "..."
+    }
+    parts.push("{kinds.join("|")}{mark}")
+  }
+  "{name}({parts.join(", ")})"
+}
