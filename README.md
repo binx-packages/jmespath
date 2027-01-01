@@ -306,6 +306,7 @@ Go 1.25.4, Rust 1.100.1. The honest reading:
 
 ## Limits
 
+- **Bytes that aren't text**: a visitor's text (`req.body`) may hold some. An expression with one is refused with its place.
 - **It asks, and changes nothing.** For changes there is [jsonpatch](https://github.com/binx-packages/jsonpatch).
 - **The whole document is read first.** For a file larger than the memory, read it piece by piece and ask each one.
 - **`<` and `>` compare numbers only**, as the specification says: two texts give null. Dates as text can be sorted, and not compared.

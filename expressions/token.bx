@@ -247,8 +247,12 @@ private fn other_sign(text: String, at: Int, c: Int) -> Token! {
     let shown = c < 32 or c == 127 ? "byte {c}" : text.slice(at, at + 1)
     return problem(text, at, "syntax", "{shown} means nothing in JMESPath")
   }
-  let size = c >= 240 ? 4 : c >= 224 ? 3 : 2
-  let letter = text.slice(at, at + size)
+  var size = 1
+  while at + size < text.len() and text.byte(at + size) & 0xC0 == 0x80 {
+    size += 1
+  }
+  // (A byte that is no letter, from a visitor, is shown as �.)
+  let letter = text.to_bytes().slice(at, at + size).to_string_lossy()
   match letter {
     "×" -> Token(Cross, at, at + size)
     "÷" -> Token(Slash, at, at + size)
